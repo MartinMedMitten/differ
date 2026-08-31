@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
-using Aidiff.Core;
-using Aidiff.CSharp;
+using Differ.Core;
+using Differ.CSharp;
 
 var command = args.FirstOrDefault() ?? "summary";
 
@@ -30,15 +30,15 @@ try
 }
 catch (Exception exception)
 {
-    Console.Error.WriteLine($"aidiff: {exception.Message}");
+    Console.Error.WriteLine($"differ: {exception.Message}");
     Environment.ExitCode = 1;
 }
 
 static void PrintUsage()
 {
     Console.WriteLine("Usage:");
-    Console.WriteLine("  aidiff summary");
-    Console.WriteLine("  aidiff review");
+    Console.WriteLine("  differ summary");
+    Console.WriteLine("  differ review");
 }
 
 internal sealed class GitStructuralDiffBuilder(

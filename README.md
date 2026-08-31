@@ -1,4 +1,4 @@
-# Aidiff
+# Differ
 
 Prototype for an AI-oriented structural diff reviewer.
 
@@ -7,8 +7,8 @@ The first slice focuses on C# and compares the current Git working tree against 
 ## Commands
 
 ```bash
-dotnet run --project src/Aidiff.Cli -- summary
-dotnet run --project src/Aidiff.Cli -- review
+dotnet run --project src/Differ.Cli -- summary
+dotnet run --project src/Differ.Cli -- review
 ```
 
 `summary` prints grouped structural changes.
@@ -26,7 +26,7 @@ dotnet run --project src/Aidiff.Cli -- review
 Review state is saved in:
 
 ```text
-.aidiffreview/state.json
+.differreview/state.json
 ```
 
 ## Current Behavior

@@ -1,4 +1,4 @@
-namespace Aidiff.Core;
+namespace Differ.Core;
 
 public sealed class StructuralDiffEngine
 {

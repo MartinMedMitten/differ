@@ -5,15 +5,15 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{B51B7B7F-D444-4FD3-8D0B-BB6B81F5C76F}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Aidiff.Core", "src\Aidiff.Core\Aidiff.Core.csproj", "{190F02EF-C181-4B76-BF5E-919158AAE2EF}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Differ.Core", "src\Differ.Core\Differ.Core.csproj", "{190F02EF-C181-4B76-BF5E-919158AAE2EF}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Aidiff.CSharp", "src\Aidiff.CSharp\Aidiff.CSharp.csproj", "{0C3CB7C4-04AE-4073-BB3E-1D84B8EFD7D8}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Differ.CSharp", "src\Differ.CSharp\Differ.CSharp.csproj", "{0C3CB7C4-04AE-4073-BB3E-1D84B8EFD7D8}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Aidiff.Cli", "src\Aidiff.Cli\Aidiff.Cli.csproj", "{5B454C6F-530B-4DB4-AD20-631713819420}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Differ.Cli", "src\Differ.Cli\Differ.Cli.csproj", "{5B454C6F-530B-4DB4-AD20-631713819420}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{EB9225B2-B77D-4ED4-BDEE-B42B0FA6B612}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Aidiff.Tests", "tests\Aidiff.Tests\Aidiff.Tests.csproj", "{943BD830-4238-4B20-80D5-6BF141ABEEFF}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Differ.Tests", "tests\Differ.Tests\Differ.Tests.csproj", "{943BD830-4238-4B20-80D5-6BF141ABEEFF}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

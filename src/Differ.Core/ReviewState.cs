@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Aidiff.Core;
+namespace Differ.Core;
 
 public sealed class ReviewState
 {
@@ -33,11 +33,10 @@ public sealed class ReviewStateStore
 
     public void Save(string repoRoot, ReviewState state)
     {
-        var directory = Path.Combine(repoRoot, ".aidiffreview");
+        var directory = Path.Combine(repoRoot, ".differreview");
         Directory.CreateDirectory(directory);
         File.WriteAllText(GetStatePath(repoRoot), JsonSerializer.Serialize(state, JsonOptions));
     }
 
-    private static string GetStatePath(string repoRoot) => Path.Combine(repoRoot, ".aidiffreview", "state.json");
+    private static string GetStatePath(string repoRoot) => Path.Combine(repoRoot, ".differreview", "state.json");
 }
-

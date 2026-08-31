@@ -1,7 +1,7 @@
-using Aidiff.Core;
-using Aidiff.CSharp;
+using Differ.Core;
+using Differ.CSharp;
 
-namespace Aidiff.Tests;
+namespace Differ.Tests;
 
 public sealed class CSharpStructuralDiffTests
 {

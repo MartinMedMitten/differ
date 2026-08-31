@@ -1,4 +1,4 @@
-namespace Aidiff.Core;
+namespace Differ.Core;
 
 public sealed record CodeSymbol(
     string Id,
@@ -22,4 +22,3 @@ public enum CodeSymbolKind
     Property,
     Field
 }
-

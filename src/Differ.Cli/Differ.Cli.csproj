@@ -1,8 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\Aidiff.Core\Aidiff.Core.csproj" />
-    <ProjectReference Include="..\Aidiff.CSharp\Aidiff.CSharp.csproj" />
+    <ProjectReference Include="..\Differ.Core\Differ.Core.csproj" />
+    <ProjectReference Include="..\Differ.CSharp\Differ.CSharp.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

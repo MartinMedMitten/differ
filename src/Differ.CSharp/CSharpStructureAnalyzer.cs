@@ -1,9 +1,9 @@
-using Aidiff.Core;
+using Differ.Core;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Aidiff.CSharp;
+namespace Differ.CSharp;
 
 public sealed class CSharpStructureAnalyzer
 {

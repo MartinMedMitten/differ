@@ -1,4 +1,4 @@
-namespace Aidiff.Core;
+namespace Differ.Core;
 
 public sealed record DiffItem(
     string Id,
@@ -32,4 +32,3 @@ public enum DiffItemKind
     DeletedFile,
     Unclassified
 }
-
