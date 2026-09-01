@@ -27,8 +27,8 @@ public sealed class ComparisonResolver(GitClient git)
 
     private Comparison ResolveRange(DiffTarget.RefRange range)
     {
-        var baseCommit = ResolveCommit(range.BaseReference);
-        var headCommit = ResolveCommit(range.HeadReference);
+        var baseCommit = ResolveCommitPreferRemote(range.BaseReference);
+        var headCommit = ResolveCommitPreferRemote(range.HeadReference);
         if (range.UseMergeBase)
         {
             baseCommit = git.MergeBase(baseCommit, headCommit);
@@ -40,9 +40,9 @@ public sealed class ComparisonResolver(GitClient git)
 
     private Comparison ResolveSingleRef(DiffTarget.SingleRef singleRef)
     {
-        var headCommit = ResolveCommit(singleRef.Reference);
+        var headCommit = ResolveCommitPreferRemote(singleRef.Reference);
         var defaultBranch = git.ResolveDefaultBranch();
-        var baseCommit = git.MergeBase(ResolveCommit(defaultBranch), headCommit);
+        var baseCommit = git.MergeBase(ResolveCommitPreferRemote(defaultBranch), headCommit);
         var label = $"{defaultBranch}...{singleRef.Reference}";
         return new Comparison(ComparisonKind.Commits, baseCommit, headCommit, label, ToSlug(label));
     }
@@ -56,7 +56,8 @@ public sealed class ComparisonResolver(GitClient git)
         git.Fetch(remote, $"+refs/pull/{pullRequest.Number}/head:{headRef}");
         var headCommit = ResolveCommit(headRef);
 
-        var baseBranch = GitHubCli.TryGetPullRequestBaseBranch(pullRequest.Url);
+        var baseBranch = GitHubCli.TryGetPullRequestBaseBranch(pullRequest.Url)
+            ?? git.GetRemoteDefaultBranch(remote);
         string baseTip;
         if (baseBranch is not null)
         {
@@ -73,6 +74,26 @@ public sealed class ComparisonResolver(GitClient git)
         var baseCommit = git.MergeBase(baseTip, headCommit);
         var label = $"PR #{pullRequest.Number} ({baseBranch}...head)";
         return new Comparison(ComparisonKind.Commits, baseCommit, headCommit, label, $"pr-{pullRequest.Number}");
+    }
+
+    // A local branch (or an unfetched origin/* ref) can lag behind what is actually
+    // pushed, which produces phantom diff items for changes that were later reverted.
+    // Branch-like references are therefore fetched fresh from origin first; local
+    // refs are only the fallback (unpushed branches, SHAs, tags, offline).
+    private string ResolveCommitPreferRemote(string reference)
+    {
+        var branch = reference.StartsWith("origin/", StringComparison.Ordinal)
+            ? reference["origin/".Length..]
+            : reference;
+        var fetchedRef = $"refs/differ/fetched-{branch.Replace('/', '-')}";
+
+        if (git.TryFetch("origin", $"+refs/heads/{branch}:{fetchedRef}") &&
+            git.TryResolveCommit(fetchedRef) is { } fetchedCommit)
+        {
+            return fetchedCommit;
+        }
+
+        return ResolveCommit(reference);
     }
 
     private string ResolveCommit(string reference)

@@ -67,6 +67,34 @@ public sealed class GitClient(string? workingDirectory = null)
         Run("fetch", "--quiet", remote, refSpec);
     }
 
+    public bool TryFetch(string remote, string refSpec)
+    {
+        return TryRun(out _, out _, "fetch", "--quiet", remote, refSpec);
+    }
+
+    public string? GetRemoteDefaultBranch(string remote)
+    {
+        if (!TryRun(out var output, out _, "ls-remote", "--symref", remote, "HEAD"))
+        {
+            return null;
+        }
+
+        const string prefix = "ref: refs/heads/";
+        foreach (var line in output.Split('\n'))
+        {
+            if (!line.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var end = line.IndexOf('\t', StringComparison.Ordinal);
+            var branch = end > prefix.Length ? line[prefix.Length..end] : line[prefix.Length..];
+            return branch.Trim();
+        }
+
+        return null;
+    }
+
     public string Show(string committish, string path)
     {
         var gitPath = path.Replace(Path.DirectorySeparatorChar, '/');
