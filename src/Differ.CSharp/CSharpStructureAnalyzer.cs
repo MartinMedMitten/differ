@@ -121,7 +121,7 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
             path,
             lineSpan.StartLinePosition.Line + 1,
             source,
-            Normalize(source));
+            Normalize(node));
     }
 
     private static string GetParameters(BaseParameterListSyntax parameterList)
@@ -180,11 +180,12 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
         _ => CodeSymbolKind.Class
     };
 
-    private static string Normalize(string source)
+    private static string Normalize(SyntaxNode node)
     {
-        return source
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Trim();
+        // Canonical reformatting makes the comparison ignore blank lines, indentation,
+        // and line-break placement, while whitespace inside string literals is token
+        // text and still counts as a real change.
+        return node.NormalizeWhitespace().ToFullString();
     }
 
     private static string Dedent(string source)

@@ -111,4 +111,78 @@ public sealed class CSharpStructuralDiffTests
             item.Kind == DiffItemKind.Changed &&
             item.Id == "Demo.Calculator");
     }
+
+    [Fact]
+    public void Whitespace_only_changes_are_not_reported()
+    {
+        const string oldSource = """
+            namespace Demo;
+
+            public sealed class Calculator
+            {
+                public int Sum(int left, int right)
+                {
+                    var total = left + right;
+                    return total;
+                }
+            }
+            """;
+
+        const string newSource = """
+            namespace Demo;
+
+            public sealed class Calculator
+            {
+
+                public int Sum(int left, int right)
+                {
+                        var total = left + right;
+
+                    return total;
+                }
+            }
+            """;
+
+        var diff = _diffEngine.Compare(
+            _analyzer.Analyze("Calculator.cs", oldSource),
+            _analyzer.Analyze("Calculator.cs", newSource));
+
+        Assert.Empty(diff);
+    }
+
+    [Fact]
+    public void Whitespace_change_inside_string_literal_is_still_a_change()
+    {
+        const string oldSource = """
+            namespace Demo;
+
+            public sealed class Greeter
+            {
+                public string Greet()
+                {
+                    return "hello world";
+                }
+            }
+            """;
+
+        const string newSource = """
+            namespace Demo;
+
+            public sealed class Greeter
+            {
+                public string Greet()
+                {
+                    return "hello  world";
+                }
+            }
+            """;
+
+        var diff = _diffEngine.Compare(
+            _analyzer.Analyze("Greeter.cs", oldSource),
+            _analyzer.Analyze("Greeter.cs", newSource));
+
+        Assert.Contains(diff, item =>
+            item.Kind == DiffItemKind.Changed &&
+            item.Id == "Demo.Greeter.Greet()");
+    }
 }
