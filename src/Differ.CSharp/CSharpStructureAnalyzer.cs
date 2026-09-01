@@ -7,6 +7,16 @@ namespace Differ.CSharp;
 
 public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
 {
+    private static readonly HashSet<string> TestTypeAttributes = new(StringComparer.Ordinal)
+    {
+        "TestFixture", "TestClass"
+    };
+
+    private static readonly HashSet<string> TestMethodAttributes = new(StringComparer.Ordinal)
+    {
+        "Fact", "Theory", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod"
+    };
+
     public IReadOnlyList<CodeSymbol> Analyze(string path, string source)
     {
         var tree = CSharpSyntaxTree.ParseText(source, path: path);
@@ -17,7 +27,8 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
         {
             var typeName = GetTypeName(type);
             var typeId = string.Join(".", GetContainerNames(type).Append(type.Identifier.ValueText));
-            symbols.Add(CreateSymbol(type, GetSymbolKind(type), typeId, typeName, path, tree));
+            var isTest = IsTestType(type);
+            symbols.Add(CreateSymbol(type, GetSymbolKind(type), typeId, typeName, path, tree, isTest));
 
             if (type is not TypeDeclarationSyntax typeWithMembers)
             {
@@ -29,16 +40,16 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
                 switch (member)
                 {
                     case MethodDeclarationSyntax method:
-                        AddMethod(symbols, method, typeId, path, tree);
+                        AddMethod(symbols, method, typeId, path, tree, isTest);
                         break;
                     case ConstructorDeclarationSyntax constructor:
-                        AddConstructor(symbols, constructor, typeId, path, tree);
+                        AddConstructor(symbols, constructor, typeId, path, tree, isTest);
                         break;
                     case PropertyDeclarationSyntax property:
-                        AddProperty(symbols, property, typeId, path, tree);
+                        AddProperty(symbols, property, typeId, path, tree, isTest);
                         break;
                     case FieldDeclarationSyntax field:
-                        AddFields(symbols, field, typeId, path, tree);
+                        AddFields(symbols, field, typeId, path, tree, isTest);
                         break;
                 }
             }
@@ -56,12 +67,13 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
         MethodDeclarationSyntax method,
         string typeId,
         string path,
-        SyntaxTree tree)
+        SyntaxTree tree,
+        bool isTest)
     {
         var parameters = GetParameters(method.ParameterList);
         var id = $"{typeId}.{method.Identifier.ValueText}({parameters})";
         var displayName = $"{typeId}.{method.Identifier.ValueText}({parameters})";
-        symbols.Add(CreateSymbol(method, CodeSymbolKind.Method, id, displayName, path, tree));
+        symbols.Add(CreateSymbol(method, CodeSymbolKind.Method, id, displayName, path, tree, isTest));
     }
 
     private static void AddConstructor(
@@ -69,12 +81,13 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
         ConstructorDeclarationSyntax constructor,
         string typeId,
         string path,
-        SyntaxTree tree)
+        SyntaxTree tree,
+        bool isTest)
     {
         var parameters = GetParameters(constructor.ParameterList);
         var id = $"{typeId}.ctor({parameters})";
         var displayName = $"{typeId}.ctor({parameters})";
-        symbols.Add(CreateSymbol(constructor, CodeSymbolKind.Constructor, id, displayName, path, tree));
+        symbols.Add(CreateSymbol(constructor, CodeSymbolKind.Constructor, id, displayName, path, tree, isTest));
     }
 
     private static void AddProperty(
@@ -82,11 +95,12 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
         PropertyDeclarationSyntax property,
         string typeId,
         string path,
-        SyntaxTree tree)
+        SyntaxTree tree,
+        bool isTest)
     {
         var id = $"{typeId}.{property.Identifier.ValueText}";
         var displayName = $"{typeId}.{property.Identifier.ValueText}";
-        symbols.Add(CreateSymbol(property, CodeSymbolKind.Property, id, displayName, path, tree));
+        symbols.Add(CreateSymbol(property, CodeSymbolKind.Property, id, displayName, path, tree, isTest));
     }
 
     private static void AddFields(
@@ -94,14 +108,72 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
         FieldDeclarationSyntax field,
         string typeId,
         string path,
-        SyntaxTree tree)
+        SyntaxTree tree,
+        bool isTest)
     {
         foreach (var variable in field.Declaration.Variables)
         {
             var id = $"{typeId}.{variable.Identifier.ValueText}";
             var displayName = $"{typeId}.{variable.Identifier.ValueText}";
-            symbols.Add(CreateSymbol(field, CodeSymbolKind.Field, id, displayName, path, tree));
+            symbols.Add(CreateSymbol(field, CodeSymbolKind.Field, id, displayName, path, tree, isTest));
         }
+    }
+
+    // A type is test code when it (or a containing type) carries a test framework
+    // attribute, or contains at least one test method. xunit has no class-level
+    // attribute, so the member scan is what catches xunit classes — and it means
+    // helpers and fields inside a test class count as test code too.
+    private static bool IsTestType(BaseTypeDeclarationSyntax type)
+    {
+        for (SyntaxNode? current = type; current is not null; current = current.Parent)
+        {
+            if (current is not BaseTypeDeclarationSyntax typeDeclaration)
+            {
+                continue;
+            }
+
+            if (HasAnyAttribute(typeDeclaration.AttributeLists, TestTypeAttributes))
+            {
+                return true;
+            }
+
+            if (typeDeclaration is TypeDeclarationSyntax typeWithMembers &&
+                typeWithMembers.Members.OfType<MethodDeclarationSyntax>()
+                    .Any(method => HasAnyAttribute(method.AttributeLists, TestMethodAttributes)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasAnyAttribute(SyntaxList<AttributeListSyntax> attributeLists, HashSet<string> names)
+    {
+        foreach (var attributeList in attributeLists)
+        {
+            foreach (var attribute in attributeList.Attributes)
+            {
+                var name = attribute.Name switch
+                {
+                    QualifiedNameSyntax qualified => qualified.Right.Identifier.ValueText,
+                    SimpleNameSyntax simple => simple.Identifier.ValueText,
+                    _ => attribute.Name.ToString()
+                };
+
+                if (name.EndsWith("Attribute", StringComparison.Ordinal))
+                {
+                    name = name[..^"Attribute".Length];
+                }
+
+                if (names.Contains(name))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static CodeSymbol CreateSymbol(
@@ -110,7 +182,8 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
         string id,
         string displayName,
         string path,
-        SyntaxTree tree)
+        SyntaxTree tree,
+        bool isTest)
     {
         var lineSpan = tree.GetLineSpan(node.Span);
         var source = Dedent(node.ToFullString());
@@ -121,7 +194,8 @@ public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
             path,
             lineSpan.StartLinePosition.Line + 1,
             source,
-            Normalize(node));
+            Normalize(node),
+            isTest);
     }
 
     private static string GetParameters(BaseParameterListSyntax parameterList)

@@ -7,7 +7,8 @@ public sealed record CodeSymbol(
     string Path,
     int StartLine,
     string Source,
-    string NormalizedSource);
+    string NormalizedSource,
+    bool IsTest = false);
 
 public enum CodeSymbolKind
 {

@@ -68,7 +68,7 @@ internal static class SummaryPrinter
         Console.WriteLine();
         foreach (var item in items)
         {
-            Console.WriteLine($"{Marker(item.Kind)} {item.DisplayName}");
+            Console.WriteLine($"{Marker(item.Kind)} {item.DisplayName}{(item.IsTest ? "  [test]" : "")}");
         }
     }
 
@@ -113,6 +113,7 @@ internal sealed class ReviewConsoleApp(
     private int _listScroll;
     private int _detailScroll;
     private bool _onlyUnreviewed;
+    private bool _hideTests = true;
     private ViewFilter _viewFilter;
     private int _lastWidth;
     private int _lastHeight;
@@ -195,6 +196,13 @@ internal sealed class ReviewConsoleApp(
                     _listScroll = 0;
                     _detailScroll = 0;
                 }
+                else if (key.KeyChar is 't' or 'T')
+                {
+                    _hideTests = !_hideTests;
+                    _index = 0;
+                    _listScroll = 0;
+                    _detailScroll = 0;
+                }
             }
         }
         finally
@@ -206,9 +214,16 @@ internal sealed class ReviewConsoleApp(
 
     private IEnumerable<DiffItem> GetVisibleItems()
     {
-        var result = _onlyUnreviewed
-            ? items.Where(item => !IsReviewed(item))
-            : items;
+        var result = items.AsEnumerable();
+        if (_hideTests)
+        {
+            result = result.Where(item => !item.IsTest);
+        }
+
+        if (_onlyUnreviewed)
+        {
+            result = result.Where(item => !IsReviewed(item));
+        }
 
         return _viewFilter switch
         {
@@ -307,7 +322,7 @@ internal sealed class ReviewConsoleApp(
         var reviewedCount = items.Count(IsReviewed);
         frame.Append(Shorten($"AI Structural Diff Review | {comparison.Label} | {reviewedCount}/{items.Count} reviewed | filter: {DescribeFilter()}", width));
         frame.EndLine();
-        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | q quit", width));
+        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | q quit", width));
         frame.EndLine();
         frame.Append(new string('-', width));
         frame.EndLine();
@@ -344,6 +359,11 @@ internal sealed class ReviewConsoleApp(
     private string DescribeFilter()
     {
         var parts = new List<string>();
+        if (_hideTests)
+        {
+            parts.Add("no tests");
+        }
+
         if (_onlyUnreviewed)
         {
             parts.Add("unreviewed");

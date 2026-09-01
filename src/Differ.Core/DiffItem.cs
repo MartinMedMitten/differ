@@ -10,7 +10,8 @@ public sealed record DiffItem(
     int? OldStartLine,
     int? NewStartLine,
     string? OldSource,
-    string? NewSource)
+    string? NewSource,
+    bool IsTest = false)
 {
     public string Category => Kind switch
     {

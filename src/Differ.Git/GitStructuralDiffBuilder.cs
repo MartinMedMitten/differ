@@ -48,15 +48,17 @@ public sealed class GitStructuralDiffBuilder(
                 case GitFileStatus.Added:
                 {
                     var newSource = readNewFile(change.Path);
-                    items.Add(CreateFileItem(change, DiffItemKind.NewFile, newSource: newSource));
-                    newSymbols.AddRange(analyzer.Analyze(change.Path, newSource));
+                    var fileSymbols = analyzer.Analyze(change.Path, newSource);
+                    items.Add(CreateFileItem(change, DiffItemKind.NewFile, newSource: newSource, isTest: IsTestFile(fileSymbols)));
+                    newSymbols.AddRange(fileSymbols);
                     break;
                 }
                 case GitFileStatus.Deleted:
                 {
                     var oldSource = readOldFile(change.Path);
-                    items.Add(CreateFileItem(change, DiffItemKind.DeletedFile, oldSource: oldSource));
-                    oldSymbols.AddRange(analyzer.Analyze(change.Path, oldSource));
+                    var fileSymbols = analyzer.Analyze(change.Path, oldSource);
+                    items.Add(CreateFileItem(change, DiffItemKind.DeletedFile, oldSource: oldSource, isTest: IsTestFile(fileSymbols)));
+                    oldSymbols.AddRange(fileSymbols);
                     break;
                 }
                 case GitFileStatus.Modified:
@@ -83,11 +85,26 @@ public sealed class GitStructuralDiffBuilder(
             .ToArray();
     }
 
+    // A file counts as a test file when every type in it is test code.
+    private static bool IsTestFile(IReadOnlyList<CodeSymbol> symbols)
+    {
+        var types = symbols
+            .Where(symbol => symbol.Kind is
+                CodeSymbolKind.Class or
+                CodeSymbolKind.Record or
+                CodeSymbolKind.Struct or
+                CodeSymbolKind.Interface)
+            .ToArray();
+
+        return types.Length > 0 && types.All(type => type.IsTest);
+    }
+
     private static DiffItem CreateFileItem(
         GitFileChange change,
         DiffItemKind kind,
         string? oldSource = null,
-        string? newSource = null)
+        string? newSource = null,
+        bool isTest = false)
     {
         return new DiffItem(
             $"file:{kind}:{change.Path}",
@@ -99,7 +116,8 @@ public sealed class GitStructuralDiffBuilder(
             null,
             null,
             oldSource,
-            newSource);
+            newSource,
+            isTest);
     }
 
     private static int GetKindOrder(DiffItem item) => item.Kind switch

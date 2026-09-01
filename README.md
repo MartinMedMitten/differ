@@ -43,6 +43,7 @@ Branch and PR review never touches the working tree, so you do not need to check
 - `c`: comment on the current change (Enter saves, Esc cancels, empty text clears); commented items are marked `*` in the list
 - `u`: toggle unreviewed-only filter
 - `f`: cycle the view filter: all -> only Changed -> only commented (combines with `u`)
+- `t`: toggle test code visibility (hidden by default)
 - `q` or Escape: quit
 
 Review state is saved per comparison in:
@@ -63,6 +64,7 @@ The working-tree comparison uses `state.json`; a PR uses `pr-<number>.json`, and
 - Changed methods, constructors, properties, and fields are shown with old/new source side by side.
 - Whitespace-only changes (blank lines, indentation, line breaks) are not reported as changes; whitespace inside string literals still counts.
 - A method or constructor whose parameter list changed is shown as one change with old/new side by side, as long as the pairing is unambiguous; when several overloads with the same name change at once they are listed as removed plus added.
+- Test code is detected from attributes: `[TestFixture]`/`[TestClass]` on the type, or any `[Fact]`/`[Theory]`/`[Test]`/`[TestCase]`/`[TestCaseSource]`/`[TestMethod]`/`[DataTestMethod]` method in it — everything in such a type counts as test code, helpers included. The review view hides test changes by default (`t` shows them); `summary` marks them with `[test]`.
 - Long source blocks scroll vertically in a synchronized side-by-side view.
 - Change categories are color-coded in the review list.
 - Changed classes are not shown just because their methods changed; classes are currently only useful as added/removed structural items.

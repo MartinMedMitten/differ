@@ -49,7 +49,8 @@ public sealed class StructuralDiffEngine
                 oldSymbol.StartLine,
                 null,
                 oldSymbol.Source,
-                null));
+                null,
+                oldSymbol.IsTest));
         }
 
         foreach (var newSymbol in added)
@@ -64,7 +65,8 @@ public sealed class StructuralDiffEngine
                 null,
                 newSymbol.StartLine,
                 null,
-                newSymbol.Source));
+                newSymbol.Source,
+                newSymbol.IsTest));
         }
 
         return items
@@ -140,7 +142,8 @@ public sealed class StructuralDiffEngine
             oldSymbol.StartLine,
             newSymbol.StartLine,
             oldSymbol.Source,
-            newSymbol.Source);
+            newSymbol.Source,
+            oldSymbol.IsTest || newSymbol.IsTest);
     }
 
     private static int GetKindOrder(DiffItem item) => item.Kind switch
