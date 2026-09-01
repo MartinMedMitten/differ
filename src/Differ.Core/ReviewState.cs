@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Differ.Core;
 
@@ -10,13 +11,16 @@ public sealed class ReviewState
 public sealed class ReviewItemState
 {
     public bool Reviewed { get; set; }
+
+    public string? Comment { get; set; }
 }
 
 public sealed class ReviewStateStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        WriteIndented = true
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     public ReviewState Load(string repoRoot, string stateSlug = "state")

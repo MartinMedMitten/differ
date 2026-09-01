@@ -2,14 +2,34 @@
 
 Prototype for an AI-oriented structural diff reviewer.
 
-The first slice focuses on C# and compares the current Git working tree against `HEAD`.
+The first slice focuses on C#. By default it compares the current Git working tree against `HEAD`, but it can also compare branches, commit ranges, and GitHub pull requests without checking anything out.
 
 ## Commands
 
 ```bash
-dotnet run --project src/Differ.Cli -- summary
-dotnet run --project src/Differ.Cli -- review
+dotnet run --project src/Differ.Cli -- summary [target]
+dotnet run --project src/Differ.Cli -- review [target]
 ```
+
+Targets:
+
+```text
+(none)                     working tree vs HEAD
+<branch>                   the branch vs its merge-base with the default branch
+<base>..<head>             two refs compared directly
+<base>...<head>            head vs merge-base(base, head)
+<github pull request url>  the PR head vs its base branch
+```
+
+Examples:
+
+```bash
+dotnet run --project src/Differ.Cli -- review feature/login
+dotnet run --project src/Differ.Cli -- review main..feature/login
+dotnet run --project src/Differ.Cli -- review https://github.com/owner/repo/pull/123
+```
+
+Branch and PR review never touches the working tree, so you do not need to check the branch out. Branch and range targets are resolved against freshly fetched state from `origin` whenever the branch exists there, so a stale local branch never produces phantom diffs; local refs are only the fallback (unpushed branches, SHAs, tags, offline). PR review fetches `refs/pull/N/head` from the matching remote; the PR base branch is resolved with the `gh` CLI when it is installed, otherwise the remote's default branch is used as the base.
 
 `summary` prints grouped structural changes.
 
@@ -20,14 +40,18 @@ dotnet run --project src/Differ.Cli -- review
 - PageUp/PageDown: scroll the current source view faster
 - Home/End: jump to top/bottom of the current source view
 - Space: mark/unmark reviewed
+- `c`: comment on the current change (Enter saves, Esc cancels, empty text clears); commented items are marked `*` in the list
 - `u`: toggle unreviewed-only filter
+- `f`: cycle the view filter: all -> only Changed -> only commented (combines with `u`)
 - `q` or Escape: quit
 
-Review state is saved in:
+Review state is saved per comparison in:
 
 ```text
-.differreview/state.json
+.differreview/<comparison>.json
 ```
+
+The working-tree comparison uses `state.json`; a PR uses `pr-<number>.json`, and ranges use a sanitized form of the range, so marking things reviewed in one comparison never affects another.
 
 ## Current Behavior
 
@@ -37,13 +61,17 @@ Review state is saved in:
 - Added symbols are shown second.
 - New files are shown before changed members.
 - Changed methods, constructors, properties, and fields are shown with old/new source side by side.
+- Whitespace-only changes (blank lines, indentation, line breaks) are not reported as changes; whitespace inside string literals still counts.
 - Long source blocks scroll vertically in a synchronized side-by-side view.
 - Change categories are color-coded in the review list.
 - Changed classes are not shown just because their methods changed; classes are currently only useful as added/removed structural items.
 
 ## Known MVP Limits
 
-- Rename detection is not implemented.
+- Rename detection for symbols is not implemented (file renames are followed, so a renamed file with unchanged content produces no noise).
 - Moved methods appear as removed plus added.
-- Only Git working tree versus `HEAD` is supported.
+- Untracked files are not included in the working-tree comparison.
+- Enum members are not analyzed: adding, removing, or reordering values inside an enum produces no diff item.
+- Events, indexers, operators, and delegates are not analyzed either, and type-level changes (base list, generic constraints, attributes) are not tracked.
 - Non-C# file changes are listed as unclassified.
+- If `gh` is not installed, PR review assumes the PR targets the default branch.

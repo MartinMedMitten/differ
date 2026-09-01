@@ -1,30 +1,35 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Differ.Core;
 using Differ.CSharp;
+using Differ.Git;
 
 var command = args.FirstOrDefault() ?? "summary";
+var targetArgument = args.Skip(1).FirstOrDefault();
 
 try
 {
-    var repoRoot = Git.Run("rev-parse", "--show-toplevel").Trim();
-    Directory.SetCurrentDirectory(repoRoot);
+    if (command is not ("summary" or "review"))
+    {
+        PrintUsage();
+        Environment.ExitCode = 1;
+        return;
+    }
 
-    var diffBuilder = new GitStructuralDiffBuilder(new CSharpStructureAnalyzer(), new StructuralDiffEngine());
-    var items = diffBuilder.Build().ToArray();
+    var repoRoot = GitClient.DiscoverRepoRoot(Directory.GetCurrentDirectory());
+    var git = new GitClient(repoRoot);
+    var target = DiffTargetParser.Parse(targetArgument);
+    var comparison = new ComparisonResolver(git).Resolve(target);
+    var diffBuilder = new GitStructuralDiffBuilder(git, new CSharpStructureAnalyzer(), new StructuralDiffEngine());
+    var items = diffBuilder.Build(comparison);
 
     switch (command)
     {
         case "summary":
-            SummaryPrinter.Print(items);
+            SummaryPrinter.Print(comparison.Label, items);
             break;
         case "review":
-            new ReviewConsoleApp(repoRoot, items, new ReviewStateStore()).Run();
-            break;
-        default:
-            PrintUsage();
-            Environment.ExitCode = 1;
+            new ReviewConsoleApp(repoRoot, comparison, items, new ReviewStateStore()).Run();
             break;
     }
 }
@@ -37,94 +42,22 @@ catch (Exception exception)
 static void PrintUsage()
 {
     Console.WriteLine("Usage:");
-    Console.WriteLine("  differ summary");
-    Console.WriteLine("  differ review");
-}
-
-internal sealed class GitStructuralDiffBuilder(
-    CSharpStructureAnalyzer analyzer,
-    StructuralDiffEngine diffEngine)
-{
-    public IReadOnlyList<DiffItem> Build()
-    {
-        var changes = Git.GetChangedFiles();
-        var items = new List<DiffItem>();
-        var oldSymbols = new List<CodeSymbol>();
-        var newSymbols = new List<CodeSymbol>();
-
-        foreach (var change in changes)
-        {
-            if (!change.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-            {
-                items.Add(CreateFileItem(change, DiffItemKind.Unclassified));
-                continue;
-            }
-
-            if (change.Status == GitFileStatus.Added)
-            {
-                var newSource = File.ReadAllText(change.Path);
-                items.Add(CreateFileItem(change, DiffItemKind.NewFile, newSource: newSource));
-                newSymbols.AddRange(analyzer.Analyze(change.Path, newSource));
-                continue;
-            }
-
-            if (change.Status == GitFileStatus.Deleted)
-            {
-                var oldSource = Git.ShowHead(change.Path);
-                items.Add(CreateFileItem(change, DiffItemKind.DeletedFile, oldSource: oldSource));
-                oldSymbols.AddRange(analyzer.Analyze(change.Path, oldSource));
-                continue;
-            }
-
-            var oldText = Git.ShowHead(change.Path);
-            var newText = File.ReadAllText(change.Path);
-            oldSymbols.AddRange(analyzer.Analyze(change.Path, oldText));
-            newSymbols.AddRange(analyzer.Analyze(change.Path, newText));
-        }
-
-        items.AddRange(diffEngine.Compare(oldSymbols, newSymbols));
-
-        return items
-            .OrderBy(GetKindOrder)
-            .ThenBy(item => item.DisplayName, StringComparer.Ordinal)
-            .ToArray();
-    }
-
-    private static DiffItem CreateFileItem(
-        GitFileChange change,
-        DiffItemKind kind,
-        string? oldSource = null,
-        string? newSource = null)
-    {
-        return new DiffItem(
-            $"file:{kind}:{change.Path}",
-            kind,
-            CodeSymbolKind.File,
-            change.Path,
-            oldSource is null ? null : change.Path,
-            newSource is null ? null : change.Path,
-            null,
-            null,
-            oldSource,
-            newSource);
-    }
-
-    private static int GetKindOrder(DiffItem item) => item.Kind switch
-    {
-        DiffItemKind.Removed => 0,
-        DiffItemKind.Added => 1,
-        DiffItemKind.NewFile => 2,
-        DiffItemKind.Changed => 3,
-        DiffItemKind.DeletedFile => 4,
-        _ => 5
-    };
+    Console.WriteLine("  differ summary [target]");
+    Console.WriteLine("  differ review [target]");
+    Console.WriteLine();
+    Console.WriteLine("Target:");
+    Console.WriteLine("  (none)                     working tree vs HEAD");
+    Console.WriteLine("  <branch>                   the branch vs its merge-base with the default branch");
+    Console.WriteLine("  <base>..<head>             two refs compared directly");
+    Console.WriteLine("  <base>...<head>            head vs merge-base(base, head)");
+    Console.WriteLine("  <github pull request url>  the PR head vs its base branch");
 }
 
 internal static class SummaryPrinter
 {
-    public static void Print(IReadOnlyCollection<DiffItem> items)
+    public static void Print(string comparisonLabel, IReadOnlyCollection<DiffItem> items)
     {
-        Console.WriteLine("AI Structural Diff Summary");
+        Console.WriteLine($"AI Structural Diff Summary | {comparisonLabel}");
         Console.WriteLine();
 
         foreach (var group in items.GroupBy(item => item.Category).OrderBy(group => CategoryOrder(group.Key)))
@@ -162,13 +95,27 @@ internal static class SummaryPrinter
 
 internal sealed class ReviewConsoleApp(
     string repoRoot,
+    Comparison comparison,
     IReadOnlyList<DiffItem> items,
     ReviewStateStore stateStore)
 {
-    private readonly ReviewState _state = stateStore.Load(repoRoot);
+    private const int ListHeight = 11;
+
+    private enum ViewFilter
+    {
+        All,
+        ChangedOnly,
+        CommentedOnly
+    }
+
+    private readonly ReviewState _state = stateStore.Load(repoRoot, comparison.StateSlug);
     private int _index;
+    private int _listScroll;
     private int _detailScroll;
     private bool _onlyUnreviewed;
+    private ViewFilter _viewFilter;
+    private int _lastWidth;
+    private int _lastHeight;
 
     public void Run()
     {
@@ -188,7 +135,7 @@ internal sealed class ReviewConsoleApp(
 
                 if (key.Key is ConsoleKey.Q or ConsoleKey.Escape)
                 {
-                    stateStore.Save(repoRoot, _state);
+                    stateStore.Save(repoRoot, _state, comparison.StateSlug);
                     return;
                 }
 
@@ -227,12 +174,25 @@ internal sealed class ReviewConsoleApp(
                 else if (key.Key is ConsoleKey.Spacebar && visibleItems.Length > 0)
                 {
                     ToggleReviewed(visibleItems[_index]);
-                    stateStore.Save(repoRoot, _state);
+                    stateStore.Save(repoRoot, _state, comparison.StateSlug);
                 }
                 else if (key.KeyChar == 'u')
                 {
                     _onlyUnreviewed = !_onlyUnreviewed;
                     _index = 0;
+                    _listScroll = 0;
+                    _detailScroll = 0;
+                }
+                else if (key.KeyChar is 'c' or 'C' && visibleItems.Length > 0)
+                {
+                    EditComment(visibleItems[_index]);
+                    stateStore.Save(repoRoot, _state, comparison.StateSlug);
+                }
+                else if (key.KeyChar is 'f' or 'F')
+                {
+                    _viewFilter = (ViewFilter)(((int)_viewFilter + 1) % 3);
+                    _index = 0;
+                    _listScroll = 0;
                     _detailScroll = 0;
                 }
             }
@@ -246,9 +206,40 @@ internal sealed class ReviewConsoleApp(
 
     private IEnumerable<DiffItem> GetVisibleItems()
     {
-        return _onlyUnreviewed
+        var result = _onlyUnreviewed
             ? items.Where(item => !IsReviewed(item))
             : items;
+
+        return _viewFilter switch
+        {
+            ViewFilter.ChangedOnly => result.Where(item => item.Kind == DiffItemKind.Changed),
+            ViewFilter.CommentedOnly => result.Where(item => GetComment(item) is not null),
+            _ => result
+        };
+    }
+
+    private string? GetComment(DiffItem item)
+    {
+        return _state.Items.TryGetValue(item.Id, out var itemState) &&
+               !string.IsNullOrWhiteSpace(itemState.Comment)
+            ? itemState.Comment
+            : null;
+    }
+
+    private void SetComment(DiffItem item, string? comment)
+    {
+        if (!_state.Items.TryGetValue(item.Id, out var itemState))
+        {
+            if (comment is null)
+            {
+                return;
+            }
+
+            itemState = new ReviewItemState();
+            _state.Items[item.Id] = itemState;
+        }
+
+        itemState.Comment = comment;
     }
 
     private void ToggleReviewed(DiffItem item)
@@ -293,7 +284,7 @@ internal sealed class ReviewConsoleApp(
 
     private static int GetMaxDetailScroll(DiffItem item)
     {
-        var viewportHeight = GetDetailViewportHeight();
+        var viewportHeight = GetDetailViewportHeight(Math.Max(15, Console.WindowHeight));
         var oldMaxScroll = Math.Max(0, SplitLines(item.OldSource ?? "").Count() - viewportHeight);
         var newMaxScroll = Math.Max(0, SplitLines(item.NewSource ?? "").Count() - viewportHeight);
         return Math.Max(oldMaxScroll, newMaxScroll);
@@ -301,61 +292,219 @@ internal sealed class ReviewConsoleApp(
 
     private void Render(IReadOnlyList<DiffItem> visibleItems)
     {
-        Console.Clear();
+        var width = Math.Max(60, Console.WindowWidth) - 1;
+        var height = Math.Max(15, Console.WindowHeight);
+        if (width != _lastWidth || height != _lastHeight)
+        {
+            Console.Clear();
+            _lastWidth = width;
+            _lastHeight = height;
+        }
+
+        EnsureCursorVisible(visibleItems.Count);
+
+        var frame = new Frame(width);
         var reviewedCount = items.Count(IsReviewed);
-        Console.WriteLine($"AI Structural Diff Review | {reviewedCount}/{items.Count} reviewed | u filter: {(_onlyUnreviewed ? "unreviewed" : "all")} | j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | q quit");
-        Console.WriteLine(new string('-', Math.Max(40, Console.WindowWidth - 1)));
+        frame.Append(Shorten($"AI Structural Diff Review | {comparison.Label} | {reviewedCount}/{items.Count} reviewed | filter: {DescribeFilter()}", width));
+        frame.EndLine();
+        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | q quit", width));
+        frame.EndLine();
+        frame.Append(new string('-', width));
+        frame.EndLine();
 
         if (visibleItems.Count == 0)
         {
-            Console.WriteLine("No changes to show.");
-            return;
+            frame.Append("No changes to show.");
+            frame.EndLine();
         }
-
-        var item = visibleItems[_index];
-        RenderList(visibleItems);
-        Console.WriteLine();
-        Console.WriteLine($"{item.Category} / {item.SymbolKind}: {item.DisplayName}");
-        Console.WriteLine($"{FormatLocation(item.OldPath, item.OldStartLine)} -> {FormatLocation(item.NewPath, item.NewStartLine)}");
-        Console.WriteLine(new string('-', Math.Max(40, Console.WindowWidth - 1)));
-        RenderSideBySide(item.OldSource, item.NewSource, _detailScroll);
-    }
-
-    private void RenderList(IReadOnlyList<DiffItem> visibleItems)
-    {
-        var start = Math.Max(0, _index - 5);
-        var end = Math.Min(visibleItems.Count, start + 11);
-
-        for (var i = start; i < end; i++)
+        else
         {
-            var item = visibleItems[i];
-            var cursor = i == _index ? ">" : " ";
-            var reviewed = IsReviewed(item) ? "x" : " ";
-            Console.Write($"{cursor} [{reviewed}] ");
-            WriteCategory(item.Kind, item.Category);
-            Console.WriteLine($" {Shorten(item.DisplayName, Console.WindowWidth - item.Category.Length - 10)}");
+            RenderList(frame, visibleItems);
+            var item = visibleItems[_index];
+            frame.EndLine();
+            frame.Append(Shorten($"{item.Category} / {item.SymbolKind}: {item.DisplayName}", width));
+            frame.EndLine();
+            AppendLocations(frame, item, width);
+            frame.EndLine();
+            var comment = GetComment(item);
+            frame.Append(AnsiComment, visibleLength: 0);
+            frame.Append(Shorten(comment is null ? "" : $"Comment: {comment}", width));
+            frame.Append(AnsiReset, visibleLength: 0);
+            frame.EndLine();
+            frame.Append(new string('-', width));
+            frame.EndLine();
+            RenderSideBySide(frame, item.OldSource, item.NewSource, _detailScroll, height);
+        }
+
+        frame.PadToHeight(height - 1);
+        Console.SetCursorPosition(0, 0);
+        Console.Write(frame.Build());
+    }
+
+    private string DescribeFilter()
+    {
+        var parts = new List<string>();
+        if (_onlyUnreviewed)
+        {
+            parts.Add("unreviewed");
+        }
+
+        switch (_viewFilter)
+        {
+            case ViewFilter.ChangedOnly:
+                parts.Add("changed");
+                break;
+            case ViewFilter.CommentedOnly:
+                parts.Add("commented");
+                break;
+        }
+
+        return parts.Count == 0 ? "all" : string.Join("+", parts);
+    }
+
+    private void EditComment(DiffItem item)
+    {
+        var (saved, text) = PromptComment(GetComment(item));
+        if (saved)
+        {
+            SetComment(item, string.IsNullOrWhiteSpace(text) ? null : text.Trim());
+        }
+
+        ClearPromptRow();
+    }
+
+    private (bool Saved, string Text) PromptComment(string? existing)
+    {
+        var buffer = new StringBuilder(existing ?? "");
+        Console.CursorVisible = true;
+        try
+        {
+            while (true)
+            {
+                RenderPromptRow(buffer.ToString());
+                var key = Console.ReadKey(intercept: true);
+
+                if (key.Key is ConsoleKey.Enter)
+                {
+                    return (true, buffer.ToString());
+                }
+
+                if (key.Key is ConsoleKey.Escape)
+                {
+                    return (false, "");
+                }
+
+                if (key.Key is ConsoleKey.Backspace)
+                {
+                    if (buffer.Length > 0)
+                    {
+                        buffer.Length--;
+                    }
+                }
+                else if (!char.IsControl(key.KeyChar))
+                {
+                    buffer.Append(key.KeyChar);
+                }
+            }
+        }
+        finally
+        {
+            Console.CursorVisible = false;
         }
     }
 
-    private static void RenderSideBySide(string? oldSource, string? newSource, int scroll)
+    private void RenderPromptRow(string text)
     {
-        var width = Math.Max(80, Console.WindowWidth);
-        var columnWidth = (width - 5) / 2;
+        const string prefix = "Comment (Enter save, Esc cancel, empty clears): ";
+        var row = Math.Min(Console.WindowHeight - 1, _lastHeight - 1);
+        var available = Math.Max(10, _lastWidth - prefix.Length);
+        var visible = text.Length <= available ? text : text[^available..];
+        Console.SetCursorPosition(0, Math.Max(0, row));
+        Console.Write((prefix + visible).PadRight(_lastWidth));
+        Console.SetCursorPosition(Math.Min(_lastWidth - 1, prefix.Length + visible.Length), Math.Max(0, row));
+    }
+
+    private void ClearPromptRow()
+    {
+        var row = Math.Min(Console.WindowHeight - 1, _lastHeight - 1);
+        Console.SetCursorPosition(0, Math.Max(0, row));
+        Console.Write(new string(' ', Math.Max(0, _lastWidth)));
+    }
+
+    private void EnsureCursorVisible(int itemCount)
+    {
+        var maxScroll = Math.Max(0, itemCount - ListHeight);
+        _listScroll = Math.Clamp(_listScroll, 0, maxScroll);
+        if (_index < _listScroll)
+        {
+            _listScroll = _index;
+        }
+        else if (_index >= _listScroll + ListHeight)
+        {
+            _listScroll = _index - ListHeight + 1;
+        }
+    }
+
+    private void RenderList(Frame frame, IReadOnlyList<DiffItem> visibleItems)
+    {
+        var end = Math.Min(visibleItems.Count, _listScroll + ListHeight);
+
+        for (var i = _listScroll; i < _listScroll + ListHeight; i++)
+        {
+            if (i < end)
+            {
+                var item = visibleItems[i];
+                var cursor = i == _index ? ">" : " ";
+                var reviewed = IsReviewed(item) ? "x" : " ";
+                frame.Append($"{cursor} [{reviewed}]");
+                if (GetComment(item) is null)
+                {
+                    frame.Append(" ");
+                }
+                else
+                {
+                    frame.Append(AnsiComment, visibleLength: 0);
+                    frame.Append("*");
+                    frame.Append(AnsiReset, visibleLength: 0);
+                }
+
+                frame.Append(" ");
+                frame.Append(CategoryColor(item.Kind), visibleLength: 0);
+                frame.Append(item.Category);
+                frame.Append(AnsiReset, visibleLength: 0);
+                frame.Append(" ");
+                frame.Append(Shorten(item.DisplayName, frame.Width - item.Category.Length - 11));
+            }
+
+            frame.EndLine();
+        }
+
+        var above = _listScroll;
+        var below = Math.Max(0, visibleItems.Count - end);
+        frame.Append(above > 0 || below > 0
+            ? $"      {_index + 1}/{visibleItems.Count} | {above} above | {below} below"
+            : $"      {_index + 1}/{visibleItems.Count}");
+        frame.EndLine();
+    }
+
+    private static void RenderSideBySide(Frame frame, string? oldSource, string? newSource, int scroll, int height)
+    {
+        var columnWidth = (frame.Width - 5) / 2;
         var oldLines = SplitLines(oldSource ?? "").ToArray();
         var newLines = SplitLines(newSource ?? "").ToArray();
-        var viewportHeight = GetDetailViewportHeight();
+        var viewportHeight = GetDetailViewportHeight(height);
         var oldScroll = Math.Clamp(scroll, 0, Math.Max(0, oldLines.Length - viewportHeight));
         var newScroll = Math.Clamp(scroll, 0, Math.Max(0, newLines.Length - viewportHeight));
         var oldEnd = Math.Min(oldLines.Length, oldScroll + viewportHeight);
         var newEnd = Math.Min(newLines.Length, newScroll + viewportHeight);
 
-        Console.WriteLine($"{Pad("OLD", columnWidth)}  |  NEW");
-        Console.WriteLine($"{new string('-', columnWidth)}--+--{new string('-', columnWidth)}");
+        frame.Append($"{Pad("OLD", columnWidth)}  |  NEW");
+        frame.EndLine();
+        frame.Append($"{new string('-', columnWidth)}--+--{new string('-', columnWidth)}");
+        frame.EndLine();
 
-        if (oldScroll > 0 || newScroll > 0)
-        {
-            Console.WriteLine($"{Pad(FormatLinesAbove(oldScroll), columnWidth)}  |  {Shorten(FormatLinesAbove(newScroll), columnWidth)}");
-        }
+        frame.Append($"{Pad(FormatLinesAbove(oldScroll), columnWidth)}  |  {Shorten(FormatLinesAbove(newScroll), columnWidth)}");
+        frame.EndLine();
 
         for (var row = 0; row < viewportHeight; row++)
         {
@@ -363,17 +512,87 @@ internal sealed class ReviewConsoleApp(
             var newIndex = newScroll + row;
             var oldLine = oldIndex < oldLines.Length ? oldLines[oldIndex] : "";
             var newLine = newIndex < newLines.Length ? newLines[newIndex] : "";
-            WriteCodeCell(oldLine, columnWidth);
-            Console.Write("  |  ");
-            WriteCodeCell(newLine, columnWidth);
-            Console.WriteLine();
+            AppendCodeCell(frame, oldLine, columnWidth);
+            frame.Append("  |  ");
+            AppendCodeCell(frame, newLine, columnWidth);
+            frame.EndLine();
         }
 
         var oldLinesBelow = Math.Max(0, oldLines.Length - oldEnd);
         var newLinesBelow = Math.Max(0, newLines.Length - newEnd);
-        if (oldLinesBelow > 0 || newLinesBelow > 0)
+        frame.Append($"{Pad(FormatLinesBelow(oldLinesBelow), columnWidth)}  |  {Shorten(FormatLinesBelow(newLinesBelow), columnWidth)}");
+        frame.EndLine();
+    }
+
+    // Built from (char)27 to keep raw escape characters out of the source file.
+    private static readonly string AnsiReset = $"{(char)27}[0m";
+
+    // Bold bright pink: unused by category colors and code highlighting, so comments stand out.
+    private static readonly string AnsiComment = $"{(char)27}[1m{(char)27}[38;5;213m";
+
+    // Bold orange: makes the file name pop while the directory part stays plain.
+    private static readonly string AnsiFileName = $"{(char)27}[1m{(char)27}[38;5;208m";
+
+    private static string CategoryColor(DiffItemKind kind) => kind switch
+    {
+        DiffItemKind.Removed or DiffItemKind.DeletedFile => $"{(char)27}[38;5;203m",
+        DiffItemKind.Added or DiffItemKind.NewFile => $"{(char)27}[38;5;114m",
+        DiffItemKind.Changed => $"{(char)27}[38;5;221m",
+        _ => $"{(char)27}[38;5;245m"
+    };
+
+    private static void AppendCodeCell(Frame frame, string value, int width)
+    {
+        var shortened = Shorten(value, width);
+        frame.Append(CSharpHighlighter.Highlight(shortened), shortened.Length);
+        frame.Append(new string(' ', Math.Max(0, width - shortened.Length)));
+    }
+
+    // Accumulates one full screen frame so it can be written in a single Console.Write
+    // on top of the previous frame; every line is padded to the frame width so no
+    // stale characters survive, which removes the need for Console.Clear() per frame.
+    private sealed class Frame(int width)
+    {
+        private readonly StringBuilder _buffer = new();
+        private int _visibleLength;
+        private int _lines;
+
+        public int Width { get; } = width;
+
+        public void Append(string text) => Append(text, text.Length);
+
+        public void Append(string text, int visibleLength)
         {
-            Console.WriteLine($"{Pad(FormatLinesBelow(oldLinesBelow), columnWidth)}  |  {Shorten(FormatLinesBelow(newLinesBelow), columnWidth)}");
+            _buffer.Append(text);
+            _visibleLength += visibleLength;
+        }
+
+        public void EndLine()
+        {
+            if (_visibleLength < Width)
+            {
+                _buffer.Append(' ', Width - _visibleLength);
+            }
+
+            _buffer.Append('\n');
+            _visibleLength = 0;
+            _lines++;
+        }
+
+        public void PadToHeight(int lines)
+        {
+            while (_lines < lines)
+            {
+                EndLine();
+            }
+        }
+
+        public string Build()
+        {
+            // Drop the trailing newline so writing the frame never scrolls the console.
+            return _buffer.Length > 0 && _buffer[^1] == '\n'
+                ? _buffer.ToString(0, _buffer.Length - 1)
+                : _buffer.ToString();
         }
     }
 
@@ -387,9 +606,12 @@ internal sealed class ReviewConsoleApp(
         return count == 0 ? "" : $"... {count} lines below ...";
     }
 
-    private static int GetDetailViewportHeight()
+    // The fixed chrome around the code view (two header lines, list, comment line,
+    // indicators) is 24 lines, and the frame must stay within the window (plus the
+    // bottom row reserved for the comment prompt) to avoid scroll-induced flicker.
+    private static int GetDetailViewportHeight(int windowHeight)
     {
-        return Math.Max(8, Console.WindowHeight - 18);
+        return Math.Max(5, windowHeight - 25);
     }
 
     private static string FormatLocation(string? path, int? line)
@@ -400,6 +622,44 @@ internal sealed class ReviewConsoleApp(
         }
 
         return line is null ? path : $"{path}:{line}";
+    }
+
+    private static void AppendLocations(Frame frame, DiffItem item, int width)
+    {
+        var plain = $"{FormatLocation(item.OldPath, item.OldStartLine)} -> {FormatLocation(item.NewPath, item.NewStartLine)}";
+        if (plain.Length > width)
+        {
+            frame.Append(Shorten(plain, width));
+            return;
+        }
+
+        AppendLocation(frame, item.OldPath, item.OldStartLine);
+        frame.Append(" -> ");
+        AppendLocation(frame, item.NewPath, item.NewStartLine);
+    }
+
+    private static void AppendLocation(Frame frame, string? path, int? line)
+    {
+        if (path is null)
+        {
+            frame.Append("(none)");
+            return;
+        }
+
+        var separatorIndex = path.LastIndexOf(Path.DirectorySeparatorChar);
+        if (separatorIndex >= 0)
+        {
+            frame.Append(path[..(separatorIndex + 1)]);
+        }
+
+        frame.Append(AnsiFileName, visibleLength: 0);
+        frame.Append(path[(separatorIndex + 1)..]);
+        frame.Append(AnsiReset, visibleLength: 0);
+
+        if (line is not null)
+        {
+            frame.Append($":{line}");
+        }
     }
 
     private static IEnumerable<string> SplitLines(string source)
@@ -423,33 +683,7 @@ internal sealed class ReviewConsoleApp(
         return value.Length <= width ? value : value[..(width - 1)] + "~";
     }
 
-    private static void WriteCodeCell(string value, int width)
-    {
-        var shortened = Shorten(value, width);
-        Console.Write(CSharpHighlighter.Highlight(shortened));
-        Console.Write(new string(' ', Math.Max(0, width - shortened.Length)));
-    }
 
-    private static void WriteCategory(DiffItemKind kind, string category)
-    {
-        if (Console.IsOutputRedirected)
-        {
-            Console.Write(category);
-            return;
-        }
-
-        var color = kind switch
-        {
-            DiffItemKind.Removed or DiffItemKind.DeletedFile => "\u001b[38;5;203m",
-            DiffItemKind.Added or DiffItemKind.NewFile => "\u001b[38;5;114m",
-            DiffItemKind.Changed => "\u001b[38;5;221m",
-            _ => "\u001b[38;5;245m"
-        };
-
-        Console.Write(color);
-        Console.Write(category);
-        Console.Write("\u001b[0m");
-    }
 }
 
 internal static partial class CSharpHighlighter
@@ -558,78 +792,4 @@ internal static partial class CSharpHighlighter
 
     [GeneratedRegex("[A-Za-z_][A-Za-z0-9_]*")]
     private static partial Regex WordRegex();
-}
-
-internal sealed record GitFileChange(GitFileStatus Status, string Path);
-
-internal enum GitFileStatus
-{
-    Added,
-    Modified,
-    Deleted,
-    Other
-}
-
-internal static class Git
-{
-    public static IReadOnlyList<GitFileChange> GetChangedFiles()
-    {
-        var output = Run("diff", "--name-status", "HEAD");
-        var changes = new List<GitFileChange>();
-
-        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var parts = line.Split('\t', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length < 2)
-            {
-                continue;
-            }
-
-            var status = parts[0][0] switch
-            {
-                'A' => GitFileStatus.Added,
-                'M' => GitFileStatus.Modified,
-                'D' => GitFileStatus.Deleted,
-                _ => GitFileStatus.Other
-            };
-            var path = parts[^1].Replace('/', Path.DirectorySeparatorChar);
-            changes.Add(new GitFileChange(status, path));
-        }
-
-        return changes;
-    }
-
-    public static string ShowHead(string path)
-    {
-        var gitPath = path.Replace(Path.DirectorySeparatorChar, '/');
-        return Run("show", $"HEAD:{gitPath}");
-    }
-
-    public static string Run(params string[] arguments)
-    {
-        var startInfo = new ProcessStartInfo("git")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false
-        };
-
-        foreach (var argument in arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException("Could not start git.");
-        var output = process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-
-        if (process.ExitCode != 0)
-        {
-            throw new InvalidOperationException(error.Trim());
-        }
-
-        return output;
-    }
 }
