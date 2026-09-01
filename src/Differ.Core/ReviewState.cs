@@ -19,9 +19,9 @@ public sealed class ReviewStateStore
         WriteIndented = true
     };
 
-    public ReviewState Load(string repoRoot)
+    public ReviewState Load(string repoRoot, string stateSlug = "state")
     {
-        var path = GetStatePath(repoRoot);
+        var path = GetStatePath(repoRoot, stateSlug);
         if (!File.Exists(path))
         {
             return new ReviewState();
@@ -31,12 +31,13 @@ public sealed class ReviewStateStore
         return JsonSerializer.Deserialize<ReviewState>(json, JsonOptions) ?? new ReviewState();
     }
 
-    public void Save(string repoRoot, ReviewState state)
+    public void Save(string repoRoot, ReviewState state, string stateSlug = "state")
     {
         var directory = Path.Combine(repoRoot, ".differreview");
         Directory.CreateDirectory(directory);
-        File.WriteAllText(GetStatePath(repoRoot), JsonSerializer.Serialize(state, JsonOptions));
+        File.WriteAllText(GetStatePath(repoRoot, stateSlug), JsonSerializer.Serialize(state, JsonOptions));
     }
 
-    private static string GetStatePath(string repoRoot) => Path.Combine(repoRoot, ".differreview", "state.json");
+    private static string GetStatePath(string repoRoot, string stateSlug) =>
+        Path.Combine(repoRoot, ".differreview", $"{stateSlug}.json");
 }

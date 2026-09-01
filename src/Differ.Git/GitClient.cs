@@ -1,0 +1,164 @@
+using System.Diagnostics;
+
+namespace Differ.Git;
+
+public sealed class GitClient(string? workingDirectory = null)
+{
+    public string? WorkingDirectory { get; } = workingDirectory;
+
+    public static string DiscoverRepoRoot(string startDirectory)
+    {
+        return new GitClient(startDirectory).Run("rev-parse", "--show-toplevel").Trim();
+    }
+
+    public string Run(params string[] arguments)
+    {
+        if (!TryRun(out var output, out var error, arguments))
+        {
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(error)
+                ? $"git {string.Join(" ", arguments)} failed."
+                : error.Trim());
+        }
+
+        return output;
+    }
+
+    public bool TryRun(out string output, out string error, params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("git")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+
+        if (WorkingDirectory is not null)
+        {
+            startInfo.WorkingDirectory = WorkingDirectory;
+        }
+
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start git.");
+        output = process.StandardOutput.ReadToEnd();
+        error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        return process.ExitCode == 0;
+    }
+
+    public string? TryResolveCommit(string reference)
+    {
+        return TryRun(out var output, out _, "rev-parse", "--verify", "--quiet", $"{reference}^{{commit}}")
+            ? output.Trim()
+            : null;
+    }
+
+    public string MergeBase(string first, string second)
+    {
+        return Run("merge-base", first, second).Trim();
+    }
+
+    public void Fetch(string remote, string refSpec)
+    {
+        Run("fetch", "--quiet", remote, refSpec);
+    }
+
+    public string Show(string committish, string path)
+    {
+        var gitPath = path.Replace(Path.DirectorySeparatorChar, '/');
+        return Run("show", $"{committish}:{gitPath}");
+    }
+
+    public IReadOnlyList<GitFileChange> GetChangedFiles(string baseCommittish, string? headCommittish = null)
+    {
+        var output = headCommittish is null
+            ? Run("diff", "--name-status", "-M", baseCommittish)
+            : Run("diff", "--name-status", "-M", baseCommittish, headCommittish);
+
+        var changes = new List<GitFileChange>();
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = line.TrimEnd('\r').Split('\t');
+            if (parts.Length < 2)
+            {
+                continue;
+            }
+
+            changes.Add(parts[0][0] switch
+            {
+                'A' => new GitFileChange(GitFileStatus.Added, ToNativePath(parts[1])),
+                'M' or 'T' => new GitFileChange(GitFileStatus.Modified, ToNativePath(parts[1])),
+                'D' => new GitFileChange(GitFileStatus.Deleted, ToNativePath(parts[1])),
+                'R' when parts.Length >= 3 => new GitFileChange(GitFileStatus.Renamed, ToNativePath(parts[2]), ToNativePath(parts[1])),
+                'C' when parts.Length >= 3 => new GitFileChange(GitFileStatus.Added, ToNativePath(parts[2])),
+                _ => new GitFileChange(GitFileStatus.Other, ToNativePath(parts[^1]))
+            });
+        }
+
+        return changes;
+    }
+
+    public string? FindRemoteFor(string owner, string repository)
+    {
+        var output = Run("remote", "-v");
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = line.Split(['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && UrlMatches(parts[1], owner, repository))
+            {
+                return parts[0];
+            }
+        }
+
+        return null;
+    }
+
+    public string ResolveDefaultBranch()
+    {
+        if (TryRun(out var head, out _, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"))
+        {
+            return head.Trim();
+        }
+
+        foreach (var candidate in new[] { "origin/main", "origin/master", "main", "master" })
+        {
+            if (TryResolveCommit(candidate) is not null)
+            {
+                return candidate;
+            }
+        }
+
+        throw new InvalidOperationException(
+            "Could not determine the default branch. Run 'git remote set-head origin --auto' " +
+            "or pass an explicit base, e.g. 'differ review main..feature'.");
+    }
+
+    private static bool UrlMatches(string url, string owner, string repository)
+    {
+        var normalized = url.TrimEnd('/');
+        if (normalized.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[..^4];
+        }
+
+        return normalized.EndsWith($"github.com/{owner}/{repository}", StringComparison.OrdinalIgnoreCase) ||
+               normalized.EndsWith($"github.com:{owner}/{repository}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ToNativePath(string gitPath) => gitPath.Replace('/', Path.DirectorySeparatorChar);
+}
+
+public sealed record GitFileChange(GitFileStatus Status, string Path, string? OldPath = null);
+
+public enum GitFileStatus
+{
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Other
+}

@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Differ.Core\Differ.Core.csproj" />
     <ProjectReference Include="..\Differ.CSharp\Differ.CSharp.csproj" />
+    <ProjectReference Include="..\Differ.Git\Differ.Git.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

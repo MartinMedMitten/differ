@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Differ.CSharp;
 
-public sealed class CSharpStructureAnalyzer
+public sealed class CSharpStructureAnalyzer : IStructureAnalyzer
 {
     public IReadOnlyList<CodeSymbol> Analyze(string path, string source)
     {

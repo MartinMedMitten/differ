@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Differ.Core\Differ.Core.csproj" />
     <ProjectReference Include="..\..\src\Differ.CSharp\Differ.CSharp.csproj" />
+    <ProjectReference Include="..\..\src\Differ.Git\Differ.Git.csproj" />
   </ItemGroup>
 
 </Project>
