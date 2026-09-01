@@ -45,6 +45,7 @@ Branch and PR review never touches the working tree, so you do not need to check
 - `f`: cycle the view filter: all -> only Changed -> only commented (combines with `u`)
 - `t`: toggle test code visibility (hidden by default)
 - `z`: toggle line wrap in the source columns (on by default); with wrap off, long lines are truncated with `~`
+- `h`: toggle line-level diff highlighting on the current Changed item (off by default): removed lines get a dark red background on the OLD side, added lines dark green on the NEW side
 - `q` or Escape: quit
 
 Review state is saved per comparison in:

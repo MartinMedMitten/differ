@@ -115,6 +115,7 @@ internal sealed class ReviewConsoleApp(
     private bool _onlyUnreviewed;
     private bool _hideTests = true;
     private bool _wrapLines = true;
+    private bool _highlightLines;
     private ViewFilter _viewFilter;
     private int _lastWidth;
     private int _lastHeight;
@@ -208,6 +209,10 @@ internal sealed class ReviewConsoleApp(
                 {
                     _wrapLines = !_wrapLines;
                     _detailScroll = 0;
+                }
+                else if (key.KeyChar is 'h' or 'H')
+                {
+                    _highlightLines = !_highlightLines;
                 }
             }
         }
@@ -338,7 +343,7 @@ internal sealed class ReviewConsoleApp(
         var reviewedCount = items.Count(IsReviewed);
         frame.Append(Shorten($"AI Structural Diff Review | {comparison.Label} | {reviewedCount}/{items.Count} reviewed | filter: {DescribeFilter()}", width));
         frame.EndLine();
-        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | z wrap | q quit", width));
+        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | z wrap | h line diff | q quit", width));
         frame.EndLine();
         frame.Append(new string('-', width));
         frame.EndLine();
@@ -364,7 +369,11 @@ internal sealed class ReviewConsoleApp(
             frame.EndLine();
             frame.Append(new string('-', width));
             frame.EndLine();
-            RenderSideBySide(frame, item.OldSource, item.NewSource, _detailScroll, height);
+            var highlight = _highlightLines &&
+                item.Kind == DiffItemKind.Changed &&
+                item.OldSource is not null &&
+                item.NewSource is not null;
+            RenderSideBySide(frame, item.OldSource, item.NewSource, _detailScroll, height, highlight);
         }
 
         frame.PadToHeight(height - 1);
@@ -523,12 +532,19 @@ internal sealed class ReviewConsoleApp(
         frame.EndLine();
     }
 
-    private void RenderSideBySide(Frame frame, string? oldSource, string? newSource, int scroll, int height)
+    private void RenderSideBySide(Frame frame, string? oldSource, string? newSource, int scroll, int height, bool highlight)
     {
         var columnWidth = (frame.Width - 5) / 2;
         var oldLines = SplitLines(oldSource ?? "").ToArray();
         var newLines = SplitLines(newSource ?? "").ToArray();
         var viewportHeight = GetDetailViewportHeight(height);
+
+        DiffLineKind[]? oldKinds = null;
+        DiffLineKind[]? newKinds = null;
+        if (highlight && (long)oldLines.Length * newLines.Length <= 4_000_000)
+        {
+            (oldKinds, newKinds) = LineDiff.Classify(oldLines, newLines);
+        }
 
         frame.Append($"{Pad("OLD", columnWidth)}  |  NEW");
         frame.EndLine();
@@ -537,12 +553,27 @@ internal sealed class ReviewConsoleApp(
 
         if (_wrapLines)
         {
-            RenderWrappedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth);
+            RenderWrappedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth, oldKinds, newKinds);
         }
         else
         {
-            RenderTruncatedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth);
+            RenderTruncatedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth, oldKinds, newKinds);
         }
+    }
+
+    private static string? KindBackground(DiffLineKind[]? kinds, int line)
+    {
+        if (kinds is null || line < 0 || line >= kinds.Length)
+        {
+            return null;
+        }
+
+        return kinds[line] switch
+        {
+            DiffLineKind.Removed => AnsiRemovedLine,
+            DiffLineKind.Added => AnsiAddedLine,
+            _ => null
+        };
     }
 
     // Both sides advance one logical source line at a time; a line that wraps deeper
@@ -553,7 +584,9 @@ internal sealed class ReviewConsoleApp(
         string[] newLines,
         int scroll,
         int viewportHeight,
-        int columnWidth)
+        int columnWidth,
+        DiffLineKind[]? oldKinds,
+        DiffLineKind[]? newKinds)
     {
         var lineCount = Math.Max(oldLines.Length, newLines.Length);
         var clampedScroll = Math.Clamp(scroll, 0, Math.Max(0, lineCount - 1));
@@ -571,11 +604,15 @@ internal sealed class ReviewConsoleApp(
         for (var row = 0; row < viewportHeight; row++)
         {
             var rowIndex = startRow + row;
-            var (oldChunk, newChunk, line) = rowIndex < rows.Count ? rows[rowIndex] : ("", "", lastVisibleLine);
-            lastVisibleLine = Math.Max(lastVisibleLine, line);
-            AppendCodeCell(frame, oldChunk, columnWidth);
+            var (oldChunk, newChunk, line) = rowIndex < rows.Count ? rows[rowIndex] : ("", "", -1);
+            if (line >= 0)
+            {
+                lastVisibleLine = Math.Max(lastVisibleLine, line);
+            }
+
+            AppendCodeCell(frame, oldChunk, columnWidth, line < oldLines.Length ? KindBackground(oldKinds, line) : null);
             frame.Append("  |  ");
-            AppendCodeCell(frame, newChunk, columnWidth);
+            AppendCodeCell(frame, newChunk, columnWidth, line < newLines.Length ? KindBackground(newKinds, line) : null);
             frame.EndLine();
         }
 
@@ -591,7 +628,9 @@ internal sealed class ReviewConsoleApp(
         string[] newLines,
         int scroll,
         int viewportHeight,
-        int columnWidth)
+        int columnWidth,
+        DiffLineKind[]? oldKinds,
+        DiffLineKind[]? newKinds)
     {
         var oldScroll = Math.Clamp(scroll, 0, Math.Max(0, oldLines.Length - viewportHeight));
         var newScroll = Math.Clamp(scroll, 0, Math.Max(0, newLines.Length - viewportHeight));
@@ -607,9 +646,9 @@ internal sealed class ReviewConsoleApp(
             var newIndex = newScroll + row;
             var oldLine = oldIndex < oldLines.Length ? oldLines[oldIndex] : "";
             var newLine = newIndex < newLines.Length ? newLines[newIndex] : "";
-            AppendCodeCell(frame, oldLine, columnWidth);
+            AppendCodeCell(frame, oldLine, columnWidth, KindBackground(oldKinds, oldIndex));
             frame.Append("  |  ");
-            AppendCodeCell(frame, newLine, columnWidth);
+            AppendCodeCell(frame, newLine, columnWidth, KindBackground(newKinds, newIndex));
             frame.EndLine();
         }
 
@@ -670,6 +709,10 @@ internal sealed class ReviewConsoleApp(
     // Bold orange: makes the file name pop while the directory part stays plain.
     private static readonly string AnsiFileName = $"{(char)27}[1m{(char)27}[38;5;208m";
 
+    // Line-diff backgrounds for the h toggle: dark red for removed, dark green for added.
+    private static readonly string AnsiRemovedLine = $"{(char)27}[48;5;52m";
+    private static readonly string AnsiAddedLine = $"{(char)27}[48;5;22m";
+
     private static string CategoryColor(DiffItemKind kind) => kind switch
     {
         DiffItemKind.Removed or DiffItemKind.DeletedFile => $"{(char)27}[38;5;203m",
@@ -678,11 +721,22 @@ internal sealed class ReviewConsoleApp(
         _ => $"{(char)27}[38;5;245m"
     };
 
-    private static void AppendCodeCell(Frame frame, string value, int width)
+    // A background color replaces syntax highlighting for that cell: the highlighter
+    // emits resets after every token, which would drop the background mid-line.
+    private static void AppendCodeCell(Frame frame, string value, int width, string? background = null)
     {
         var shortened = Shorten(value, width);
-        frame.Append(CSharpHighlighter.Highlight(shortened), shortened.Length);
+        if (background is null)
+        {
+            frame.Append(CSharpHighlighter.Highlight(shortened), shortened.Length);
+            frame.Append(new string(' ', Math.Max(0, width - shortened.Length)));
+            return;
+        }
+
+        frame.Append(background, visibleLength: 0);
+        frame.Append(shortened);
         frame.Append(new string(' ', Math.Max(0, width - shortened.Length)));
+        frame.Append(AnsiReset, visibleLength: 0);
     }
 
     // Accumulates one full screen frame so it can be written in a single Console.Write
