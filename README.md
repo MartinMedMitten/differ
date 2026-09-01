@@ -62,6 +62,7 @@ The working-tree comparison uses `state.json`; a PR uses `pr-<number>.json`, and
 - New files are shown before changed members.
 - Changed methods, constructors, properties, and fields are shown with old/new source side by side.
 - Whitespace-only changes (blank lines, indentation, line breaks) are not reported as changes; whitespace inside string literals still counts.
+- A method or constructor whose parameter list changed is shown as one change with old/new side by side, as long as the pairing is unambiguous; when several overloads with the same name change at once they are listed as removed plus added.
 - Long source blocks scroll vertically in a synchronized side-by-side view.
 - Change categories are color-coded in the review list.
 - Changed classes are not shown just because their methods changed; classes are currently only useful as added/removed structural items.
@@ -69,7 +70,7 @@ The working-tree comparison uses `state.json`; a PR uses `pr-<number>.json`, and
 ## Known MVP Limits
 
 - Rename detection for symbols is not implemented (file renames are followed, so a renamed file with unchanged content produces no noise).
-- Moved methods appear as removed plus added.
+- Renamed and moved methods appear as removed plus added.
 - Untracked files are not included in the working-tree comparison.
 - Enum members are not analyzed: adding, removing, or reordering values inside an enum produces no diff item.
 - Events, indexers, operators, and delegates are not analyzed either, and type-level changes (base list, generic constraints, attributes) are not tracked.
