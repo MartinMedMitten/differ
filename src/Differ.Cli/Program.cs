@@ -114,6 +114,7 @@ internal sealed class ReviewConsoleApp(
     private int _detailScroll;
     private bool _onlyUnreviewed;
     private bool _hideTests = true;
+    private bool _wrapLines = true;
     private ViewFilter _viewFilter;
     private int _lastWidth;
     private int _lastHeight;
@@ -201,6 +202,11 @@ internal sealed class ReviewConsoleApp(
                     _hideTests = !_hideTests;
                     _index = 0;
                     _listScroll = 0;
+                    _detailScroll = 0;
+                }
+                else if (key.KeyChar is 'z' or 'Z')
+                {
+                    _wrapLines = !_wrapLines;
                     _detailScroll = 0;
                 }
             }
@@ -297,12 +303,22 @@ internal sealed class ReviewConsoleApp(
             : Math.Clamp(_detailScroll + delta, 0, maxScroll);
     }
 
-    private static int GetMaxDetailScroll(DiffItem item)
+    private int GetMaxDetailScroll(DiffItem item)
     {
         var viewportHeight = GetDetailViewportHeight(Math.Max(15, Console.WindowHeight));
-        var oldMaxScroll = Math.Max(0, SplitLines(item.OldSource ?? "").Count() - viewportHeight);
-        var newMaxScroll = Math.Max(0, SplitLines(item.NewSource ?? "").Count() - viewportHeight);
-        return Math.Max(oldMaxScroll, newMaxScroll);
+        var oldLines = SplitLines(item.OldSource ?? "").ToArray();
+        var newLines = SplitLines(item.NewSource ?? "").ToArray();
+
+        if (!_wrapLines)
+        {
+            var oldMaxScroll = Math.Max(0, oldLines.Length - viewportHeight);
+            var newMaxScroll = Math.Max(0, newLines.Length - viewportHeight);
+            return Math.Max(oldMaxScroll, newMaxScroll);
+        }
+
+        var columnWidth = (Math.Max(60, Console.WindowWidth) - 1 - 5) / 2;
+        var rows = BuildWrappedRows(oldLines, newLines, columnWidth);
+        return rows.Count <= viewportHeight ? 0 : rows[rows.Count - viewportHeight].Line;
     }
 
     private void Render(IReadOnlyList<DiffItem> visibleItems)
@@ -322,7 +338,7 @@ internal sealed class ReviewConsoleApp(
         var reviewedCount = items.Count(IsReviewed);
         frame.Append(Shorten($"AI Structural Diff Review | {comparison.Label} | {reviewedCount}/{items.Count} reviewed | filter: {DescribeFilter()}", width));
         frame.EndLine();
-        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | q quit", width));
+        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | z wrap | q quit", width));
         frame.EndLine();
         frame.Append(new string('-', width));
         frame.EndLine();
@@ -507,21 +523,80 @@ internal sealed class ReviewConsoleApp(
         frame.EndLine();
     }
 
-    private static void RenderSideBySide(Frame frame, string? oldSource, string? newSource, int scroll, int height)
+    private void RenderSideBySide(Frame frame, string? oldSource, string? newSource, int scroll, int height)
     {
         var columnWidth = (frame.Width - 5) / 2;
         var oldLines = SplitLines(oldSource ?? "").ToArray();
         var newLines = SplitLines(newSource ?? "").ToArray();
         var viewportHeight = GetDetailViewportHeight(height);
-        var oldScroll = Math.Clamp(scroll, 0, Math.Max(0, oldLines.Length - viewportHeight));
-        var newScroll = Math.Clamp(scroll, 0, Math.Max(0, newLines.Length - viewportHeight));
-        var oldEnd = Math.Min(oldLines.Length, oldScroll + viewportHeight);
-        var newEnd = Math.Min(newLines.Length, newScroll + viewportHeight);
 
         frame.Append($"{Pad("OLD", columnWidth)}  |  NEW");
         frame.EndLine();
         frame.Append($"{new string('-', columnWidth)}--+--{new string('-', columnWidth)}");
         frame.EndLine();
+
+        if (_wrapLines)
+        {
+            RenderWrappedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth);
+        }
+        else
+        {
+            RenderTruncatedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth);
+        }
+    }
+
+    // Both sides advance one logical source line at a time; a line that wraps deeper
+    // on one side gets blank filler rows on the other, so OLD and NEW stay aligned.
+    private static void RenderWrappedRows(
+        Frame frame,
+        string[] oldLines,
+        string[] newLines,
+        int scroll,
+        int viewportHeight,
+        int columnWidth)
+    {
+        var lineCount = Math.Max(oldLines.Length, newLines.Length);
+        var clampedScroll = Math.Clamp(scroll, 0, Math.Max(0, lineCount - 1));
+        var rows = BuildWrappedRows(oldLines, newLines, columnWidth);
+        var startRow = rows.FindIndex(row => row.Line >= clampedScroll);
+        if (startRow < 0)
+        {
+            startRow = rows.Count;
+        }
+
+        frame.Append($"{Pad(FormatLinesAbove(clampedScroll), columnWidth)}  |  {Shorten(FormatLinesAbove(clampedScroll), columnWidth)}");
+        frame.EndLine();
+
+        var lastVisibleLine = clampedScroll - 1;
+        for (var row = 0; row < viewportHeight; row++)
+        {
+            var rowIndex = startRow + row;
+            var (oldChunk, newChunk, line) = rowIndex < rows.Count ? rows[rowIndex] : ("", "", lastVisibleLine);
+            lastVisibleLine = Math.Max(lastVisibleLine, line);
+            AppendCodeCell(frame, oldChunk, columnWidth);
+            frame.Append("  |  ");
+            AppendCodeCell(frame, newChunk, columnWidth);
+            frame.EndLine();
+        }
+
+        var oldLinesBelow = Math.Max(0, oldLines.Length - lastVisibleLine - 1);
+        var newLinesBelow = Math.Max(0, newLines.Length - lastVisibleLine - 1);
+        frame.Append($"{Pad(FormatLinesBelow(oldLinesBelow), columnWidth)}  |  {Shorten(FormatLinesBelow(newLinesBelow), columnWidth)}");
+        frame.EndLine();
+    }
+
+    private static void RenderTruncatedRows(
+        Frame frame,
+        string[] oldLines,
+        string[] newLines,
+        int scroll,
+        int viewportHeight,
+        int columnWidth)
+    {
+        var oldScroll = Math.Clamp(scroll, 0, Math.Max(0, oldLines.Length - viewportHeight));
+        var newScroll = Math.Clamp(scroll, 0, Math.Max(0, newLines.Length - viewportHeight));
+        var oldEnd = Math.Min(oldLines.Length, oldScroll + viewportHeight);
+        var newEnd = Math.Min(newLines.Length, newScroll + viewportHeight);
 
         frame.Append($"{Pad(FormatLinesAbove(oldScroll), columnWidth)}  |  {Shorten(FormatLinesAbove(newScroll), columnWidth)}");
         frame.EndLine();
@@ -542,6 +617,48 @@ internal sealed class ReviewConsoleApp(
         var newLinesBelow = Math.Max(0, newLines.Length - newEnd);
         frame.Append($"{Pad(FormatLinesBelow(oldLinesBelow), columnWidth)}  |  {Shorten(FormatLinesBelow(newLinesBelow), columnWidth)}");
         frame.EndLine();
+    }
+
+    private static List<(string Old, string New, int Line)> BuildWrappedRows(
+        string[] oldLines,
+        string[] newLines,
+        int columnWidth)
+    {
+        var rows = new List<(string, string, int)>();
+        var lineCount = Math.Max(oldLines.Length, newLines.Length);
+
+        for (var line = 0; line < lineCount; line++)
+        {
+            var oldChunks = line < oldLines.Length ? WrapLine(oldLines[line], columnWidth) : [""];
+            var newChunks = line < newLines.Length ? WrapLine(newLines[line], columnWidth) : [""];
+            var rowCount = Math.Max(oldChunks.Count, newChunks.Count);
+
+            for (var chunk = 0; chunk < rowCount; chunk++)
+            {
+                rows.Add((
+                    chunk < oldChunks.Count ? oldChunks[chunk] : "",
+                    chunk < newChunks.Count ? newChunks[chunk] : "",
+                    line));
+            }
+        }
+
+        return rows;
+    }
+
+    private static List<string> WrapLine(string line, int width)
+    {
+        if (width < 1 || line.Length <= width)
+        {
+            return [line];
+        }
+
+        var chunks = new List<string>();
+        for (var i = 0; i < line.Length; i += width)
+        {
+            chunks.Add(line.Substring(i, Math.Min(width, line.Length - i)));
+        }
+
+        return chunks;
     }
 
     // Built from (char)27 to keep raw escape characters out of the source file.

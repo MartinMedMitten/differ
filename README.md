@@ -44,6 +44,7 @@ Branch and PR review never touches the working tree, so you do not need to check
 - `u`: toggle unreviewed-only filter
 - `f`: cycle the view filter: all -> only Changed -> only commented (combines with `u`)
 - `t`: toggle test code visibility (hidden by default)
+- `z`: toggle line wrap in the source columns (on by default); with wrap off, long lines are truncated with `~`
 - `q` or Escape: quit
 
 Review state is saved per comparison in:
