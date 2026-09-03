@@ -29,7 +29,7 @@ try
             SummaryPrinter.Print(comparison.Label, items);
             break;
         case "review":
-            new ReviewConsoleApp(repoRoot, comparison, items, new ReviewStateStore()).Run();
+            new ReviewConsoleApp(repoRoot, comparison, items, new ReviewStateStore(), new ComparisonFileReader(git, comparison)).Run();
             break;
     }
 }
@@ -97,7 +97,8 @@ internal sealed class ReviewConsoleApp(
     string repoRoot,
     Comparison comparison,
     IReadOnlyList<DiffItem> items,
-    ReviewStateStore stateStore)
+    ReviewStateStore stateStore,
+    ComparisonFileReader fileReader)
 {
     private const int ListHeight = 11;
 
@@ -116,6 +117,10 @@ internal sealed class ReviewConsoleApp(
     private bool _hideTests = true;
     private bool _wrapLines = true;
     private bool _highlightLines;
+    private bool _showFullFile;
+    private string? _fullFileItemId;
+    private string? _fullFileOld;
+    private string? _fullFileNew;
     private ViewFilter _viewFilter;
     private int _lastWidth;
     private int _lastHeight;
@@ -184,7 +189,7 @@ internal sealed class ReviewConsoleApp(
                     _onlyUnreviewed = !_onlyUnreviewed;
                     _index = 0;
                     _listScroll = 0;
-                    _detailScroll = 0;
+                    _detailScroll = -1;
                 }
                 else if (key.KeyChar is 'c' or 'C' && visibleItems.Length > 0)
                 {
@@ -196,23 +201,28 @@ internal sealed class ReviewConsoleApp(
                     _viewFilter = (ViewFilter)(((int)_viewFilter + 1) % 3);
                     _index = 0;
                     _listScroll = 0;
-                    _detailScroll = 0;
+                    _detailScroll = -1;
                 }
                 else if (key.KeyChar is 't' or 'T')
                 {
                     _hideTests = !_hideTests;
                     _index = 0;
                     _listScroll = 0;
-                    _detailScroll = 0;
+                    _detailScroll = -1;
                 }
                 else if (key.KeyChar is 'z' or 'Z')
                 {
                     _wrapLines = !_wrapLines;
-                    _detailScroll = 0;
+                    _detailScroll = -1;
                 }
                 else if (key.KeyChar is 'h' or 'H')
                 {
                     _highlightLines = !_highlightLines;
+                }
+                else if (key.KeyChar is 'v' or 'V')
+                {
+                    _showFullFile = !_showFullFile;
+                    _detailScroll = -1;
                 }
             }
         }
@@ -290,7 +300,9 @@ internal sealed class ReviewConsoleApp(
         if (nextIndex != _index)
         {
             _index = nextIndex;
-            _detailScroll = 0;
+            // -1 means "auto": Render scrolls to the item's focus line in full-file
+            // view, or to the top otherwise.
+            _detailScroll = -1;
         }
     }
 
@@ -308,11 +320,54 @@ internal sealed class ReviewConsoleApp(
             : Math.Clamp(_detailScroll + delta, 0, maxScroll);
     }
 
+    // Full-file view: the sides are top-padded with blank lines so the symbol
+    // starts on the same visual row in both columns, then all existing scroll,
+    // wrap, and highlight machinery works unchanged on the padded content.
+    private (string? OldSource, string? NewSource, bool FullFile) GetDetailSources(DiffItem item)
+    {
+        if (!_showFullFile)
+        {
+            return (item.OldSource, item.NewSource, false);
+        }
+
+        if (_fullFileItemId != item.Id)
+        {
+            _fullFileItemId = item.Id;
+            _fullFileOld = item.OldPath is null ? null : fileReader.ReadOldFile(item.OldPath);
+            _fullFileNew = item.NewPath is null ? null : fileReader.ReadNewFile(item.NewPath);
+        }
+
+        if (_fullFileOld is null && _fullFileNew is null)
+        {
+            return (item.OldSource, item.NewSource, false);
+        }
+
+        var oldStart = item.OldStartLine ?? 1;
+        var newStart = item.NewStartLine ?? 1;
+        var alignedStart = Math.Max(oldStart, newStart);
+        return (
+            PadTop(_fullFileOld, alignedStart - oldStart),
+            PadTop(_fullFileNew, alignedStart - newStart),
+            true);
+    }
+
+    private static string? PadTop(string? text, int blankLines)
+    {
+        return text is null || blankLines <= 0 ? text : new string('\n', blankLines) + text;
+    }
+
+    private static int FocusScroll(DiffItem item)
+    {
+        var alignedStart = Math.Max(item.OldStartLine ?? 1, item.NewStartLine ?? 1);
+        return Math.Max(0, alignedStart - 4);
+    }
+
     private int GetMaxDetailScroll(DiffItem item)
     {
         var viewportHeight = GetDetailViewportHeight(Math.Max(15, Console.WindowHeight));
-        var oldLines = SplitLines(item.OldSource ?? "").ToArray();
-        var newLines = SplitLines(item.NewSource ?? "").ToArray();
+        var (oldSource, newSource, _) = GetDetailSources(item);
+        var oldLines = SplitLines(oldSource ?? "").ToArray();
+        var newLines = SplitLines(newSource ?? "").ToArray();
 
         if (!_wrapLines)
         {
@@ -343,13 +398,14 @@ internal sealed class ReviewConsoleApp(
         var reviewedCount = items.Count(IsReviewed);
         frame.Append(Shorten($"AI Structural Diff Review | {comparison.Label} | {reviewedCount}/{items.Count} reviewed | filter: {DescribeFilter()}", width));
         frame.EndLine();
-        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | z wrap | h line diff | q quit", width));
+        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | z wrap | h line diff | v full file | q quit", width));
         frame.EndLine();
         frame.Append(new string('-', width));
         frame.EndLine();
 
         if (visibleItems.Count == 0)
         {
+            _detailScroll = 0;
             frame.Append("No changes to show.");
             frame.EndLine();
         }
@@ -357,8 +413,16 @@ internal sealed class ReviewConsoleApp(
         {
             RenderList(frame, visibleItems);
             var item = visibleItems[_index];
+            var (oldSource, newSource, fullFile) = GetDetailSources(item);
+            if (_detailScroll < 0)
+            {
+                // Clamp the focus position to the real scroll range so content that
+                // fits the viewport starts at the top instead of at the symbol line.
+                _detailScroll = fullFile ? Math.Min(FocusScroll(item), GetMaxDetailScroll(item)) : 0;
+            }
+
             frame.EndLine();
-            frame.Append(Shorten($"{item.Category} / {item.SymbolKind}: {item.DisplayName}", width));
+            frame.Append(Shorten($"{item.Category} / {item.SymbolKind}: {item.DisplayName}{(fullFile ? " | FULL FILE" : "")}", width));
             frame.EndLine();
             AppendLocations(frame, item, width);
             frame.EndLine();
@@ -370,9 +434,9 @@ internal sealed class ReviewConsoleApp(
             frame.Append(new string('-', width));
             frame.EndLine();
             var highlight = _highlightLines &&
-                item.OldSource is not null &&
-                item.NewSource is not null;
-            RenderSideBySide(frame, item.OldSource, item.NewSource, _detailScroll, height, highlight);
+                oldSource is not null &&
+                newSource is not null;
+            RenderSideBySide(frame, oldSource, newSource, _detailScroll, height, highlight);
         }
 
         frame.PadToHeight(height - 1);
@@ -587,9 +651,9 @@ internal sealed class ReviewConsoleApp(
         DiffLineKind[]? oldKinds,
         DiffLineKind[]? newKinds)
     {
-        var lineCount = Math.Max(oldLines.Length, newLines.Length);
-        var clampedScroll = Math.Clamp(scroll, 0, Math.Max(0, lineCount - 1));
         var rows = BuildWrappedRows(oldLines, newLines, columnWidth);
+        var maxScroll = rows.Count <= viewportHeight ? 0 : rows[rows.Count - viewportHeight].Line;
+        var clampedScroll = Math.Clamp(scroll, 0, maxScroll);
         var startRow = rows.FindIndex(row => row.Line >= clampedScroll);
         if (startRow < 0)
         {
