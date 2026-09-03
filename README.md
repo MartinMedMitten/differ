@@ -62,7 +62,7 @@ The working-tree comparison uses `state.json`; a PR uses `pr-<number>.json`, and
 - Types and members get stable ids based on namespace, containing type, name, and parameter types.
 - Removed symbols are shown first.
 - Added symbols are shown second.
-- New files are shown before changed members.
+- New and deleted C# files are represented by their added/removed symbols; a file-level item appears only when no symbols could be extracted (top-level statements, assembly attributes).
 - Files Differ cannot analyze (non-C#) are listed under Other with a whole-file before/after view; binary and very large files are shown without content.
 - Changed methods, constructors, properties, and fields are shown with old/new source side by side.
 - Whitespace-only changes (blank lines, indentation, line breaks) are not reported as changes; whitespace inside string literals still counts.

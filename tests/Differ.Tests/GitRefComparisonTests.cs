@@ -108,6 +108,39 @@ public sealed class GitRefComparisonTests : IDisposable
     }
 
     [Fact]
+    public void New_cs_file_with_types_has_no_file_item()
+    {
+        WriteFile("Calculator.cs", OldCalculator);
+        CommitAll("v1");
+        _git.Run("checkout", "-q", "-b", "feature");
+        WriteFile("Extra.cs", "namespace Demo;\n\npublic sealed class Extra\n{\n}\n");
+        CommitAll("add file");
+        _git.Run("checkout", "-q", "main");
+
+        var items = BuildDiff("main..feature");
+
+        Assert.DoesNotContain(items, item => item.Kind == DiffItemKind.NewFile);
+        Assert.Contains(items, item =>
+            item.Kind == DiffItemKind.Added && item.Id == "Demo.Extra");
+    }
+
+    [Fact]
+    public void New_cs_file_without_symbols_keeps_the_file_item()
+    {
+        WriteFile("Calculator.cs", OldCalculator);
+        CommitAll("v1");
+        _git.Run("checkout", "-q", "-b", "feature");
+        WriteFile("Script.cs", "System.Console.WriteLine(\"hi\");\n");
+        CommitAll("add script");
+        _git.Run("checkout", "-q", "main");
+
+        var items = BuildDiff("main..feature");
+
+        var fileItem = Assert.Single(items, item => item.Kind == DiffItemKind.NewFile);
+        Assert.Contains("WriteLine", fileItem.NewSource);
+    }
+
+    [Fact]
     public void Renamed_file_with_identical_content_yields_no_symbol_changes()
     {
         WriteFile("Calculator.cs", OldCalculator);
