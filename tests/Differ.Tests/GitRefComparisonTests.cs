@@ -90,6 +90,40 @@ public sealed class GitRefComparisonTests : IDisposable
     }
 
     [Fact]
+    public void Non_ascii_identifiers_survive_the_git_roundtrip()
+    {
+        const string source = """
+            namespace Demo;
+
+            internal static class Klockan
+            {
+                public static int Åtta = 8;
+            }
+            """;
+
+        WriteFile("Klockan.cs", source);
+        CommitAll("v1");
+
+        Assert.Contains("Åtta", _git.Show("HEAD", "Klockan.cs"));
+    }
+
+    [Fact]
+    public void Non_ascii_file_names_are_not_escaped()
+    {
+        WriteFile("Åfil.txt", "hej\n");
+        CommitAll("v1");
+        _git.Run("checkout", "-q", "-b", "feature");
+        WriteFile("Åfil.txt", "hej igen\n");
+        CommitAll("v2");
+        _git.Run("checkout", "-q", "main");
+
+        var changes = _git.GetChangedFiles("main", "feature");
+
+        var change = Assert.Single(changes);
+        Assert.Equal("Åfil.txt", change.Path);
+    }
+
+    [Fact]
     public void Non_cs_files_get_whole_file_content_under_other()
     {
         WriteFile("notes.txt", "first version\n");

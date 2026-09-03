@@ -9,6 +9,16 @@ var targetArgument = args.Skip(1).FirstOrDefault();
 
 try
 {
+    // Legacy console code pages garble non-ASCII identifiers in the output.
+    Console.OutputEncoding = Encoding.UTF8;
+}
+catch
+{
+    // Redirected or restricted consoles may refuse; output stays as-is.
+}
+
+try
+{
     if (command is not ("summary" or "review"))
     {
         PrintUsage();

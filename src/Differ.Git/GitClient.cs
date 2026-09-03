@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace Differ.Git;
 
@@ -29,7 +30,12 @@ public sealed class GitClient(string? workingDirectory = null)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            UseShellExecute = false
+            UseShellExecute = false,
+            // Git emits UTF-8; without this, .NET decodes the streams with the
+            // console code page, which turns non-ASCII identifiers into mojibake
+            // on one side of the comparison and produces phantom diff items.
+            StandardOutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardErrorEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
         };
 
         if (WorkingDirectory is not null)
@@ -37,6 +43,9 @@ public sealed class GitClient(string? workingDirectory = null)
             startInfo.WorkingDirectory = WorkingDirectory;
         }
 
+        // Keep non-ASCII paths readable instead of quoted octal escapes.
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add("core.quotepath=false");
         foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(argument);
