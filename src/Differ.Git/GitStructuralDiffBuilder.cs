@@ -39,7 +39,7 @@ public sealed class GitStructuralDiffBuilder(
         {
             if (!change.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
-                items.Add(CreateFileItem(change, DiffItemKind.Unclassified));
+                items.Add(CreateUnclassifiedItem(change, readOldFile, readNewFile));
                 continue;
             }
 
@@ -83,6 +83,36 @@ public sealed class GitStructuralDiffBuilder(
             .OrderBy(GetKindOrder)
             .ThenBy(item => item.DisplayName, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    // Files Differ cannot analyze still get a whole-file before/after view under
+    // the Other category. Binary and very large files are shown without content.
+    private static DiffItem CreateUnclassifiedItem(
+        GitFileChange change,
+        Func<string, string> readOldFile,
+        Func<string, string> readNewFile)
+    {
+        var oldSource = change.Status is GitFileStatus.Modified or GitFileStatus.Renamed or GitFileStatus.Deleted
+            ? TryReadText(() => readOldFile(change.OldPath ?? change.Path))
+            : null;
+        var newSource = change.Status is GitFileStatus.Modified or GitFileStatus.Renamed or GitFileStatus.Added
+            ? TryReadText(() => readNewFile(change.Path))
+            : null;
+
+        return CreateFileItem(change, DiffItemKind.Unclassified, oldSource, newSource);
+    }
+
+    private static string? TryReadText(Func<string> read)
+    {
+        try
+        {
+            var text = read();
+            return text.Length > 512_000 || text.Contains('\0') ? null : text;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // A file counts as a test file when every type in it is test code.

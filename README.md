@@ -63,6 +63,7 @@ The working-tree comparison uses `state.json`; a PR uses `pr-<number>.json`, and
 - Removed symbols are shown first.
 - Added symbols are shown second.
 - New files are shown before changed members.
+- Files Differ cannot analyze (non-C#) are listed under Other with a whole-file before/after view; binary and very large files are shown without content.
 - Changed methods, constructors, properties, and fields are shown with old/new source side by side.
 - Whitespace-only changes (blank lines, indentation, line breaks) are not reported as changes; whitespace inside string literals still counts.
 - A method or constructor whose parameter list changed is shown as one change with old/new side by side, as long as the pairing is unambiguous; when several overloads with the same name change at once they are listed as removed plus added.
@@ -78,5 +79,4 @@ The working-tree comparison uses `state.json`; a PR uses `pr-<number>.json`, and
 - Untracked files are not included in the working-tree comparison.
 - Enum members are not analyzed: adding, removing, or reordering values inside an enum produces no diff item.
 - Events, indexers, operators, and delegates are not analyzed either, and type-level changes (base list, generic constraints, attributes) are not tracked.
-- Non-C# file changes are listed as unclassified.
 - If `gh` is not installed, PR review assumes the PR targets the default branch.

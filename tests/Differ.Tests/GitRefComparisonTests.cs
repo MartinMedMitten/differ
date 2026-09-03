@@ -90,6 +90,24 @@ public sealed class GitRefComparisonTests : IDisposable
     }
 
     [Fact]
+    public void Non_cs_files_get_whole_file_content_under_other()
+    {
+        WriteFile("notes.txt", "first version\n");
+        CommitAll("v1");
+        _git.Run("checkout", "-q", "-b", "feature");
+        WriteFile("notes.txt", "second version\n");
+        CommitAll("v2");
+        _git.Run("checkout", "-q", "main");
+
+        var items = BuildDiff("main..feature");
+
+        var item = Assert.Single(items);
+        Assert.Equal(DiffItemKind.Unclassified, item.Kind);
+        Assert.Contains("first version", item.OldSource);
+        Assert.Contains("second version", item.NewSource);
+    }
+
+    [Fact]
     public void Renamed_file_with_identical_content_yields_no_symbol_changes()
     {
         WriteFile("Calculator.cs", OldCalculator);

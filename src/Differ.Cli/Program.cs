@@ -370,7 +370,6 @@ internal sealed class ReviewConsoleApp(
             frame.Append(new string('-', width));
             frame.EndLine();
             var highlight = _highlightLines &&
-                item.Kind == DiffItemKind.Changed &&
                 item.OldSource is not null &&
                 item.NewSource is not null;
             RenderSideBySide(frame, item.OldSource, item.NewSource, _detailScroll, height, highlight);
