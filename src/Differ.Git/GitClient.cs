@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Differ.Core;
 
 namespace Differ.Git;
 
@@ -66,6 +67,14 @@ public sealed class GitClient(string? workingDirectory = null)
             : null;
     }
 
+    public string? TryGetCurrentBranch()
+    {
+        return TryRun(out var output, out _, "symbolic-ref", "--short", "--quiet", "HEAD") &&
+               output.Trim() is { Length: > 0 } branch
+            ? branch
+            : null;
+    }
+
     public string MergeBase(string first, string second)
     {
         return Run("merge-base", first, second).Trim();
@@ -107,7 +116,7 @@ public sealed class GitClient(string? workingDirectory = null)
     public string Show(string committish, string path)
     {
         var gitPath = path.Replace(Path.DirectorySeparatorChar, '/');
-        return Run("show", $"{committish}:{gitPath}");
+        return LineEndings.Normalize(Run("show", $"{committish}:{gitPath}"));
     }
 
     public IReadOnlyList<GitFileChange> GetChangedFiles(string baseCommittish, string? headCommittish = null)
@@ -137,6 +146,16 @@ public sealed class GitClient(string? workingDirectory = null)
         }
 
         return changes;
+    }
+
+    // Files that are new on disk but not yet staged are part of "working tree vs
+    // HEAD" even though 'git diff' never mentions them. Ignored files stay out.
+    public IReadOnlyList<string> GetUntrackedFiles()
+    {
+        return Run("ls-files", "--others", "--exclude-standard")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => ToNativePath(line.TrimEnd('\r')))
+            .ToArray();
     }
 
     public string? FindRemoteFor(string owner, string repository)

@@ -45,4 +45,28 @@ public sealed class LineDiffTests
         Assert.All(oldKinds, kind => Assert.Equal(DiffLineKind.Common, kind));
         Assert.All(newKinds, kind => Assert.Equal(DiffLineKind.Common, kind));
     }
+
+    [Fact]
+    public void Diff_block_starts_mark_the_first_line_of_each_contiguous_run()
+    {
+        var (oldKinds, newKinds) = LineDiff.Classify(
+            ["a", "x1", "x2", "b", "c", "y", "d"],
+            ["a", "b", "c", "z", "d"]);
+
+        var starts = LineDiff.DiffBlockStarts(oldKinds, newKinds);
+
+        // Rows 1-2 (removed x1/x2 vs shifted b/c on the new side) form one block;
+        // the y/z difference forms the next.
+        Assert.Equal(2, starts.Count);
+        Assert.Equal(1, starts[0]);
+        Assert.True(starts[1] > 2);
+    }
+
+    [Fact]
+    public void Identical_sides_have_no_diff_blocks()
+    {
+        var (oldKinds, newKinds) = LineDiff.Classify(["a", "b"], ["a", "b"]);
+
+        Assert.Empty(LineDiff.DiffBlockStarts(oldKinds, newKinds));
+    }
 }

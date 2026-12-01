@@ -13,6 +13,10 @@ public sealed record DiffItem(
     string? NewSource,
     bool IsTest = false)
 {
+    public string OldLocation => FormatLocation(OldPath, OldStartLine);
+
+    public string NewLocation => FormatLocation(NewPath, NewStartLine);
+
     public string Category => Kind switch
     {
         DiffItemKind.Removed => "Removed",
@@ -22,6 +26,16 @@ public sealed record DiffItem(
         DiffItemKind.Changed => "Changed",
         _ => "Other"
     };
+
+    private static string FormatLocation(string? path, int? line)
+    {
+        if (path is null)
+        {
+            return "(none)";
+        }
+
+        return line is null ? path : $"{path}:{line}";
+    }
 }
 
 public enum DiffItemKind

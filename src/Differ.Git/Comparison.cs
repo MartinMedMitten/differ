@@ -17,13 +17,26 @@ public sealed class ComparisonResolver(GitClient git)
 {
     public Comparison Resolve(DiffTarget target) => target switch
     {
-        DiffTarget.WorkingTree => new Comparison(
-            ComparisonKind.WorkingTree, null, null, "working tree vs HEAD", "state"),
+        DiffTarget.WorkingTree => ResolveWorkingTree(),
         DiffTarget.RefRange range => ResolveRange(range),
         DiffTarget.SingleRef singleRef => ResolveSingleRef(singleRef),
         DiffTarget.PullRequest pullRequest => ResolvePullRequest(pullRequest),
         _ => throw new InvalidOperationException($"Unsupported diff target: {target}.")
     };
+
+    // The working tree holds different changes on every branch, so the review state is
+    // keyed by the checked-out branch. A single shared file would otherwise carry notes
+    // and reviewed flags from one branch over to the next.
+    private Comparison ResolveWorkingTree()
+    {
+        var head = git.TryGetCurrentBranch()
+            ?? (git.TryResolveCommit("HEAD") is { } commit ? $"detached at {commit[..7]}" : null);
+
+        return head is null
+            ? new Comparison(ComparisonKind.WorkingTree, null, null, "working tree vs HEAD", "state")
+            : new Comparison(
+                ComparisonKind.WorkingTree, null, null, $"working tree vs HEAD ({head})", $"state-{ToSlug(head)}");
+    }
 
     private Comparison ResolveRange(DiffTarget.RefRange range)
     {

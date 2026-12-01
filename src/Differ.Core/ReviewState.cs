@@ -17,11 +17,18 @@ public sealed class ReviewItemState
 
 public sealed class ReviewStateStore
 {
+    private const string StateDirectory = ".differreview";
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
+
+    // The comment report names the file its comments came from, so the layout lives
+    // in one place and can be shown relative to the repo root.
+    public static string GetRelativeStatePath(string stateSlug) =>
+        Path.Combine(StateDirectory, $"{stateSlug}.json");
 
     public ReviewState Load(string repoRoot, string stateSlug = "state")
     {
@@ -37,11 +44,11 @@ public sealed class ReviewStateStore
 
     public void Save(string repoRoot, ReviewState state, string stateSlug = "state")
     {
-        var directory = Path.Combine(repoRoot, ".differreview");
+        var directory = Path.Combine(repoRoot, StateDirectory);
         Directory.CreateDirectory(directory);
         File.WriteAllText(GetStatePath(repoRoot, stateSlug), JsonSerializer.Serialize(state, JsonOptions));
     }
 
     private static string GetStatePath(string repoRoot, string stateSlug) =>
-        Path.Combine(repoRoot, ".differreview", $"{stateSlug}.json");
+        Path.Combine(repoRoot, GetRelativeStatePath(stateSlug));
 }

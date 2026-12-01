@@ -19,7 +19,7 @@ catch
 
 try
 {
-    if (command is not ("summary" or "review"))
+    if (command is not ("summary" or "review" or "comments"))
     {
         PrintUsage();
         Environment.ExitCode = 1;
@@ -39,7 +39,31 @@ try
             SummaryPrinter.Print(comparison.Label, items);
             break;
         case "review":
-            new ReviewConsoleApp(repoRoot, comparison, items, new ReviewStateStore(), new ComparisonFileReader(git, comparison)).Run();
+            new ReviewConsoleApp(
+                repoRoot,
+                comparison,
+                items,
+                new Lazy<IReadOnlyList<DiffItem>>(() => diffBuilder.BuildFileItems(comparison)),
+                new ReviewStateStore(),
+                new ComparisonFileReader(git, comparison)).Run();
+            break;
+        case "comments":
+            // Comments can be written in either view, so the report covers both; a
+            // file seen in both keeps one id, hence the dedupe.
+            var reportItems = items
+                .Concat(diffBuilder.BuildFileItems(comparison))
+                .DistinctBy(item => item.Id, StringComparer.Ordinal)
+                .ToArray();
+            var report = ReviewCommentReport.Build(
+                comparison.Label,
+                ReviewStateStore.GetRelativeStatePath(comparison.StateSlug),
+                reportItems,
+                new ReviewStateStore().Load(repoRoot, comparison.StateSlug));
+            foreach (var line in report)
+            {
+                Console.WriteLine(line);
+            }
+
             break;
     }
 }
@@ -54,6 +78,7 @@ static void PrintUsage()
     Console.WriteLine("Usage:");
     Console.WriteLine("  differ summary [target]");
     Console.WriteLine("  differ review [target]");
+    Console.WriteLine("  differ comments [target]");
     Console.WriteLine();
     Console.WriteLine("Target:");
     Console.WriteLine("  (none)                     working tree vs HEAD");
@@ -106,17 +131,42 @@ internal static class SummaryPrinter
 internal sealed class ReviewConsoleApp(
     string repoRoot,
     Comparison comparison,
-    IReadOnlyList<DiffItem> items,
+    IReadOnlyList<DiffItem> structuralItems,
+    Lazy<IReadOnlyList<DiffItem>> fileItems,
     ReviewStateStore stateStore,
     ComparisonFileReader fileReader)
 {
     private const int ListHeight = 11;
+
+    private const string Gutter = "  |  ";
+
+    private const int GutterWidth = 5;
 
     private enum ViewFilter
     {
         All,
         ChangedOnly,
         CommentedOnly
+    }
+
+    // The divider between the OLD and NEW columns. Left slides it left until OLD is
+    // gone, Right slides it right until NEW is gone, so either side can be read at
+    // full width without losing the place in the other one.
+    private enum PaneLayout
+    {
+        NewFullWidth,
+        Split,
+        OldFullWidth
+    }
+
+    // A collapsed side has width 0 and gives up the "  |  " gutter with it.
+    private readonly record struct ColumnLayout(int OldWidth, int NewWidth)
+    {
+        public bool ShowOld => OldWidth > 0;
+
+        public bool ShowNew => NewWidth > 0;
+
+        public bool ShowBoth => ShowOld && ShowNew;
     }
 
     private readonly ReviewState _state = stateStore.Load(repoRoot, comparison.StateSlug);
@@ -131,7 +181,12 @@ internal sealed class ReviewConsoleApp(
     private string? _fullFileItemId;
     private string? _fullFileOld;
     private string? _fullFileNew;
+    private string? _lineKindsKey;
+    private DiffLineKind[]? _lineKindsOld;
+    private DiffLineKind[]? _lineKindsNew;
     private ViewFilter _viewFilter;
+    private bool _fileMode;
+    private PaneLayout _paneLayout = PaneLayout.Split;
     private int _lastWidth;
     private int _lastHeight;
 
@@ -172,6 +227,14 @@ internal sealed class ReviewConsoleApp(
                 else if (key.KeyChar == 'w')
                 {
                     _detailScroll = GetDetailScroll(visibleItems, -1);
+                }
+                else if (key.KeyChar == 'S')
+                {
+                    _detailScroll = JumpToDiffBlock(visibleItems, forward: true);
+                }
+                else if (key.KeyChar == 'W')
+                {
+                    _detailScroll = JumpToDiffBlock(visibleItems, forward: false);
                 }
                 else if (key.Key is ConsoleKey.PageDown)
                 {
@@ -234,6 +297,23 @@ internal sealed class ReviewConsoleApp(
                     _showFullFile = !_showFullFile;
                     _detailScroll = -1;
                 }
+                else if (key.KeyChar is 'm' or 'M')
+                {
+                    _fileMode = !_fileMode;
+                    _index = 0;
+                    _listScroll = 0;
+                    _detailScroll = -1;
+                }
+                else if (key.Key is ConsoleKey.LeftArrow)
+                {
+                    // The scroll offset counts source lines, not wrapped rows, so the
+                    // view stays on the same code when the columns resize.
+                    _paneLayout = _paneLayout == PaneLayout.OldFullWidth ? PaneLayout.Split : PaneLayout.NewFullWidth;
+                }
+                else if (key.Key is ConsoleKey.RightArrow)
+                {
+                    _paneLayout = _paneLayout == PaneLayout.NewFullWidth ? PaneLayout.Split : PaneLayout.OldFullWidth;
+                }
             }
         }
         finally
@@ -243,10 +323,17 @@ internal sealed class ReviewConsoleApp(
         }
     }
 
+    // The file view builds its whole-file items on first use: reading every changed
+    // file costs a git show per file, which the structural view never needs.
+    private IReadOnlyList<DiffItem> CurrentItems => _fileMode ? fileItems.Value : structuralItems;
+
     private IEnumerable<DiffItem> GetVisibleItems()
     {
-        var result = items.AsEnumerable();
-        if (_hideTests)
+        var result = CurrentItems.AsEnumerable();
+
+        // Test detection reads attributes off parsed symbols, which the file view has
+        // none of, so there is nothing for the filter to act on there.
+        if (_hideTests && !_fileMode)
         {
             result = result.Where(item => !item.IsTest);
         }
@@ -386,14 +473,22 @@ internal sealed class ReviewConsoleApp(
             return Math.Max(oldMaxScroll, newMaxScroll);
         }
 
-        var columnWidth = (Math.Max(60, Console.WindowWidth) - 1 - 5) / 2;
-        var rows = BuildWrappedRows(oldLines, newLines, columnWidth);
+        var rows = BuildWrappedRows(oldLines, newLines, GetColumnLayout(GetFrameWidth()));
         return rows.Count <= viewportHeight ? 0 : rows[rows.Count - viewportHeight].Line;
     }
 
+    private static int GetFrameWidth() => Math.Max(60, Console.WindowWidth) - 1;
+
+    private ColumnLayout GetColumnLayout(int frameWidth) => _paneLayout switch
+    {
+        PaneLayout.OldFullWidth => new ColumnLayout(frameWidth, 0),
+        PaneLayout.NewFullWidth => new ColumnLayout(0, frameWidth),
+        _ => new ColumnLayout((frameWidth - GutterWidth) / 2, (frameWidth - GutterWidth) / 2)
+    };
+
     private void Render(IReadOnlyList<DiffItem> visibleItems)
     {
-        var width = Math.Max(60, Console.WindowWidth) - 1;
+        var width = GetFrameWidth();
         var height = Math.Max(15, Console.WindowHeight);
         if (width != _lastWidth || height != _lastHeight)
         {
@@ -405,10 +500,11 @@ internal sealed class ReviewConsoleApp(
         EnsureCursorVisible(visibleItems.Count);
 
         var frame = new Frame(width);
-        var reviewedCount = items.Count(IsReviewed);
-        frame.Append(Shorten($"AI Structural Diff Review | {comparison.Label} | {reviewedCount}/{items.Count} reviewed | filter: {DescribeFilter()}", width));
+        var reviewedCount = CurrentItems.Count(IsReviewed);
+        var viewName = _fileMode ? "AI File Diff Review" : "AI Structural Diff Review";
+        frame.Append(Shorten($"{viewName} | {comparison.Label} | {reviewedCount}/{CurrentItems.Count} reviewed | filter: {DescribeFilter()}", width));
         frame.EndLine();
-        frame.Append(Shorten("j/k change | w/s line scroll | PgUp/PgDn page | space reviewed | c comment | u unreviewed | f filter | t tests | z wrap | h line diff | v full file | q quit", width));
+        frame.Append(Shorten("j/k change | w/s scroll | W/S jump diff | PgUp/PgDn page | Left/Right panes | space reviewed | c comment | u unreviewed | f filter | m files | t tests | z wrap | h line diff | v full file | q quit", width));
         frame.EndLine();
         frame.Append(new string('-', width));
         frame.EndLine();
@@ -443,10 +539,14 @@ internal sealed class ReviewConsoleApp(
             frame.EndLine();
             frame.Append(new string('-', width));
             frame.EndLine();
-            var highlight = _highlightLines &&
-                oldSource is not null &&
-                newSource is not null;
-            RenderSideBySide(frame, oldSource, newSource, _detailScroll, height, highlight);
+            DiffLineKind[]? oldKinds = null;
+            DiffLineKind[]? newKinds = null;
+            if (_highlightLines && oldSource is not null && newSource is not null)
+            {
+                (oldKinds, newKinds) = GetLineKinds(item, oldSource, newSource);
+            }
+
+            RenderSideBySide(frame, oldSource, newSource, _detailScroll, height, oldKinds, newKinds);
         }
 
         frame.PadToHeight(height - 1);
@@ -457,7 +557,12 @@ internal sealed class ReviewConsoleApp(
     private string DescribeFilter()
     {
         var parts = new List<string>();
-        if (_hideTests)
+        if (_fileMode)
+        {
+            parts.Add("files");
+        }
+
+        if (_hideTests && !_fileMode)
         {
             parts.Add("no tests");
         }
@@ -605,33 +710,149 @@ internal sealed class ReviewConsoleApp(
         frame.EndLine();
     }
 
-    private void RenderSideBySide(Frame frame, string? oldSource, string? newSource, int scroll, int height, bool highlight)
+    private void RenderSideBySide(
+        Frame frame,
+        string? oldSource,
+        string? newSource,
+        int scroll,
+        int height,
+        DiffLineKind[]? oldKinds,
+        DiffLineKind[]? newKinds)
     {
-        var columnWidth = (frame.Width - 5) / 2;
+        var layout = GetColumnLayout(frame.Width);
         var oldLines = SplitLines(oldSource ?? "").ToArray();
         var newLines = SplitLines(newSource ?? "").ToArray();
         var viewportHeight = GetDetailViewportHeight(height);
 
-        DiffLineKind[]? oldKinds = null;
-        DiffLineKind[]? newKinds = null;
-        if (highlight && (long)oldLines.Length * newLines.Length <= 4_000_000)
-        {
-            (oldKinds, newKinds) = LineDiff.Classify(oldLines, newLines);
-        }
-
-        frame.Append($"{Pad("OLD", columnWidth)}  |  NEW");
-        frame.EndLine();
-        frame.Append($"{new string('-', columnWidth)}--+--{new string('-', columnWidth)}");
+        AppendSplitRow(frame, layout, "OLD", "NEW");
+        frame.Append(layout.ShowBoth
+            ? $"{new string('-', layout.OldWidth)}--+--{new string('-', layout.NewWidth)}"
+            : new string('-', layout.ShowOld ? layout.OldWidth : layout.NewWidth));
         frame.EndLine();
 
         if (_wrapLines)
         {
-            RenderWrappedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth, oldKinds, newKinds);
+            RenderWrappedRows(frame, oldLines, newLines, scroll, viewportHeight, layout, oldKinds, newKinds);
         }
         else
         {
-            RenderTruncatedRows(frame, oldLines, newLines, scroll, viewportHeight, columnWidth, oldKinds, newKinds);
+            RenderTruncatedRows(frame, oldLines, newLines, scroll, viewportHeight, layout, oldKinds, newKinds);
         }
+    }
+
+    // One row spanning both columns, for the headers and the "N lines above/below"
+    // indicators; only a visible column is written, and the gutter only between two.
+    private static void AppendSplitRow(Frame frame, ColumnLayout layout, string oldText, string newText)
+    {
+        if (layout.ShowOld)
+        {
+            frame.Append(layout.ShowBoth ? Pad(oldText, layout.OldWidth) : Shorten(oldText, layout.OldWidth));
+        }
+
+        if (layout.ShowBoth)
+        {
+            frame.Append(Gutter);
+        }
+
+        if (layout.ShowNew)
+        {
+            frame.Append(Shorten(newText, layout.NewWidth));
+        }
+
+        frame.EndLine();
+    }
+
+    private static void AppendCodeRow(
+        Frame frame,
+        ColumnLayout layout,
+        string oldLine,
+        string newLine,
+        string? oldBackground,
+        string? newBackground)
+    {
+        if (layout.ShowOld)
+        {
+            AppendCodeCell(frame, oldLine, layout.OldWidth, oldBackground);
+        }
+
+        if (layout.ShowBoth)
+        {
+            frame.Append(Gutter);
+        }
+
+        if (layout.ShowNew)
+        {
+            AppendCodeCell(frame, newLine, layout.NewWidth, newBackground);
+        }
+
+        frame.EndLine();
+    }
+
+    // Line classification is O(oldLines * newLines) and is needed on every frame
+    // while highlighting and on every diff jump, so it is cached per item and view
+    // mode. The size guard keeps the LCS table from ballooning on huge files.
+    private (DiffLineKind[]? OldKinds, DiffLineKind[]? NewKinds) GetLineKinds(
+        DiffItem item,
+        string oldSource,
+        string newSource)
+    {
+        var cacheKey = $"{item.Id}|{_showFullFile}";
+        if (_lineKindsKey == cacheKey)
+        {
+            return (_lineKindsOld, _lineKindsNew);
+        }
+
+        _lineKindsKey = cacheKey;
+        var oldLines = SplitLines(oldSource).ToArray();
+        var newLines = SplitLines(newSource).ToArray();
+        if ((long)oldLines.Length * newLines.Length > 25_000_000)
+        {
+            _lineKindsOld = null;
+            _lineKindsNew = null;
+        }
+        else
+        {
+            (_lineKindsOld, _lineKindsNew) = LineDiff.Classify(oldLines, newLines);
+        }
+
+        return (_lineKindsOld, _lineKindsNew);
+    }
+
+    private int JumpToDiffBlock(IReadOnlyList<DiffItem> visibleItems, bool forward)
+    {
+        if (visibleItems.Count == 0)
+        {
+            return Math.Max(0, _detailScroll);
+        }
+
+        var item = visibleItems[_index];
+        var (oldSource, newSource, _) = GetDetailSources(item);
+        if (oldSource is null || newSource is null)
+        {
+            return Math.Max(0, _detailScroll);
+        }
+
+        var (oldKinds, newKinds) = GetLineKinds(item, oldSource, newSource);
+        if (oldKinds is null || newKinds is null)
+        {
+            return Math.Max(0, _detailScroll);
+        }
+
+        // Blocks land two lines below the top of the view, so the anchor for
+        // "current position" sits two lines below the scroll offset as well.
+        const int contextMargin = 2;
+        var anchor = Math.Max(0, _detailScroll) + contextMargin;
+        var blockStarts = LineDiff.DiffBlockStarts(oldKinds, newKinds);
+        var target = forward
+            ? blockStarts.Where(start => start > anchor).Cast<int?>().FirstOrDefault()
+            : blockStarts.Where(start => start < anchor).Cast<int?>().LastOrDefault();
+
+        if (target is null)
+        {
+            return Math.Max(0, _detailScroll);
+        }
+
+        return Math.Clamp(target.Value - contextMargin, 0, GetMaxDetailScroll(item));
     }
 
     private static string? KindBackground(DiffLineKind[]? kinds, int line)
@@ -657,11 +878,11 @@ internal sealed class ReviewConsoleApp(
         string[] newLines,
         int scroll,
         int viewportHeight,
-        int columnWidth,
+        ColumnLayout layout,
         DiffLineKind[]? oldKinds,
         DiffLineKind[]? newKinds)
     {
-        var rows = BuildWrappedRows(oldLines, newLines, columnWidth);
+        var rows = BuildWrappedRows(oldLines, newLines, layout);
         var maxScroll = rows.Count <= viewportHeight ? 0 : rows[rows.Count - viewportHeight].Line;
         var clampedScroll = Math.Clamp(scroll, 0, maxScroll);
         var startRow = rows.FindIndex(row => row.Line >= clampedScroll);
@@ -670,8 +891,7 @@ internal sealed class ReviewConsoleApp(
             startRow = rows.Count;
         }
 
-        frame.Append($"{Pad(FormatLinesAbove(clampedScroll), columnWidth)}  |  {Shorten(FormatLinesAbove(clampedScroll), columnWidth)}");
-        frame.EndLine();
+        AppendSplitRow(frame, layout, FormatLinesAbove(clampedScroll), FormatLinesAbove(clampedScroll));
 
         var lastVisibleLine = clampedScroll - 1;
         for (var row = 0; row < viewportHeight; row++)
@@ -683,16 +903,18 @@ internal sealed class ReviewConsoleApp(
                 lastVisibleLine = Math.Max(lastVisibleLine, line);
             }
 
-            AppendCodeCell(frame, oldChunk, columnWidth, line < oldLines.Length ? KindBackground(oldKinds, line) : null);
-            frame.Append("  |  ");
-            AppendCodeCell(frame, newChunk, columnWidth, line < newLines.Length ? KindBackground(newKinds, line) : null);
-            frame.EndLine();
+            AppendCodeRow(
+                frame,
+                layout,
+                oldChunk,
+                newChunk,
+                line < oldLines.Length ? KindBackground(oldKinds, line) : null,
+                line < newLines.Length ? KindBackground(newKinds, line) : null);
         }
 
         var oldLinesBelow = Math.Max(0, oldLines.Length - lastVisibleLine - 1);
         var newLinesBelow = Math.Max(0, newLines.Length - lastVisibleLine - 1);
-        frame.Append($"{Pad(FormatLinesBelow(oldLinesBelow), columnWidth)}  |  {Shorten(FormatLinesBelow(newLinesBelow), columnWidth)}");
-        frame.EndLine();
+        AppendSplitRow(frame, layout, FormatLinesBelow(oldLinesBelow), FormatLinesBelow(newLinesBelow));
     }
 
     private static void RenderTruncatedRows(
@@ -701,7 +923,7 @@ internal sealed class ReviewConsoleApp(
         string[] newLines,
         int scroll,
         int viewportHeight,
-        int columnWidth,
+        ColumnLayout layout,
         DiffLineKind[]? oldKinds,
         DiffLineKind[]? newKinds)
     {
@@ -710,8 +932,7 @@ internal sealed class ReviewConsoleApp(
         var oldEnd = Math.Min(oldLines.Length, oldScroll + viewportHeight);
         var newEnd = Math.Min(newLines.Length, newScroll + viewportHeight);
 
-        frame.Append($"{Pad(FormatLinesAbove(oldScroll), columnWidth)}  |  {Shorten(FormatLinesAbove(newScroll), columnWidth)}");
-        frame.EndLine();
+        AppendSplitRow(frame, layout, FormatLinesAbove(oldScroll), FormatLinesAbove(newScroll));
 
         for (var row = 0; row < viewportHeight; row++)
         {
@@ -719,30 +940,34 @@ internal sealed class ReviewConsoleApp(
             var newIndex = newScroll + row;
             var oldLine = oldIndex < oldLines.Length ? oldLines[oldIndex] : "";
             var newLine = newIndex < newLines.Length ? newLines[newIndex] : "";
-            AppendCodeCell(frame, oldLine, columnWidth, KindBackground(oldKinds, oldIndex));
-            frame.Append("  |  ");
-            AppendCodeCell(frame, newLine, columnWidth, KindBackground(newKinds, newIndex));
-            frame.EndLine();
+            AppendCodeRow(
+                frame,
+                layout,
+                oldLine,
+                newLine,
+                KindBackground(oldKinds, oldIndex),
+                KindBackground(newKinds, newIndex));
         }
 
         var oldLinesBelow = Math.Max(0, oldLines.Length - oldEnd);
         var newLinesBelow = Math.Max(0, newLines.Length - newEnd);
-        frame.Append($"{Pad(FormatLinesBelow(oldLinesBelow), columnWidth)}  |  {Shorten(FormatLinesBelow(newLinesBelow), columnWidth)}");
-        frame.EndLine();
+        AppendSplitRow(frame, layout, FormatLinesBelow(oldLinesBelow), FormatLinesBelow(newLinesBelow));
     }
 
     private static List<(string Old, string New, int Line)> BuildWrappedRows(
         string[] oldLines,
         string[] newLines,
-        int columnWidth)
+        ColumnLayout layout)
     {
         var rows = new List<(string, string, int)>();
         var lineCount = Math.Max(oldLines.Length, newLines.Length);
 
         for (var line = 0; line < lineCount; line++)
         {
-            var oldChunks = line < oldLines.Length ? WrapLine(oldLines[line], columnWidth) : [""];
-            var newChunks = line < newLines.Length ? WrapLine(newLines[line], columnWidth) : [""];
+            // A collapsed side takes a single row per source line, so the visible side
+            // alone decides how deep a long line wraps.
+            var oldChunks = layout.ShowOld && line < oldLines.Length ? WrapLine(oldLines[line], layout.OldWidth) : [""];
+            var newChunks = layout.ShowNew && line < newLines.Length ? WrapLine(newLines[line], layout.NewWidth) : [""];
             var rowCount = Math.Max(oldChunks.Count, newChunks.Count);
 
             for (var chunk = 0; chunk < rowCount; chunk++)
@@ -878,19 +1103,9 @@ internal sealed class ReviewConsoleApp(
         return Math.Max(5, windowHeight - 25);
     }
 
-    private static string FormatLocation(string? path, int? line)
-    {
-        if (path is null)
-        {
-            return "(none)";
-        }
-
-        return line is null ? path : $"{path}:{line}";
-    }
-
     private static void AppendLocations(Frame frame, DiffItem item, int width)
     {
-        var plain = $"{FormatLocation(item.OldPath, item.OldStartLine)} -> {FormatLocation(item.NewPath, item.NewStartLine)}";
+        var plain = $"{item.OldLocation} -> {item.NewLocation}";
         if (plain.Length > width)
         {
             frame.Append(Shorten(plain, width));

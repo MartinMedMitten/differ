@@ -9,21 +9,60 @@ public sealed class GitStructuralDiffBuilder(
 {
     public IReadOnlyList<DiffItem> Build(Comparison comparison)
     {
+        var (changes, readOldFile, readNewFile) = Resolve(comparison);
+        return Build(changes, readOldFile, readNewFile);
+    }
+
+    // The escape hatch from the structural view: one whole-file item per change, with
+    // no parsing at all, for when the symbol view hides what the reviewer is after -
+    // a change Differ classifies oddly, or a file that only makes sense read whole.
+    public IReadOnlyList<DiffItem> BuildFileItems(Comparison comparison)
+    {
+        var (changes, readOldFile, readNewFile) = Resolve(comparison);
+        return changes
+            .Select(change => CreateWholeFileItem(change, readOldFile, readNewFile, GetFileKind(change.Status)))
+            .OrderBy(GetKindOrder)
+            .ThenBy(item => item.DisplayName, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private (IReadOnlyList<GitFileChange> Changes, Func<string, string> ReadOldFile, Func<string, string> ReadNewFile)
+        Resolve(Comparison comparison)
+    {
         return comparison.Kind == ComparisonKind.WorkingTree
-            ? Build(
-                git.GetChangedFiles("HEAD"),
-                path => git.Show("HEAD", path),
-                ReadWorkingTreeFile)
-            : Build(
-                git.GetChangedFiles(comparison.BaseCommit!, comparison.HeadCommit!),
+            ? (GetWorkingTreeChanges(), path => git.Show("HEAD", path), ReadWorkingTreeFile)
+            : (git.GetChangedFiles(comparison.BaseCommit!, comparison.HeadCommit!),
                 path => git.Show(comparison.BaseCommit!, path),
                 path => git.Show(comparison.HeadCommit!, path));
     }
 
+    private static DiffItemKind GetFileKind(GitFileStatus status) => status switch
+    {
+        GitFileStatus.Added => DiffItemKind.NewFile,
+        GitFileStatus.Deleted => DiffItemKind.DeletedFile,
+        GitFileStatus.Modified or GitFileStatus.Renamed => DiffItemKind.Changed,
+        _ => DiffItemKind.Unclassified
+    };
+
+    // 'git diff' only reports tracked files, so a file that was just created would
+    // otherwise be invisible in the working-tree comparison - exactly the content a
+    // review needs to see. Differ's own review state is not part of the review.
+    private IReadOnlyList<GitFileChange> GetWorkingTreeChanges()
+    {
+        var untracked = git.GetUntrackedFiles()
+            .Where(path => !IsReviewState(path))
+            .Select(path => new GitFileChange(GitFileStatus.Added, path));
+
+        return [.. git.GetChangedFiles("HEAD"), .. untracked];
+    }
+
+    private static bool IsReviewState(string path) =>
+        path.StartsWith($".differreview{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
+
     private string ReadWorkingTreeFile(string path)
     {
         var root = git.WorkingDirectory ?? Directory.GetCurrentDirectory();
-        return File.ReadAllText(Path.Combine(root, path));
+        return LineEndings.Normalize(File.ReadAllText(Path.Combine(root, path)));
     }
 
     private IReadOnlyList<DiffItem> Build(
@@ -39,7 +78,7 @@ public sealed class GitStructuralDiffBuilder(
         {
             if (!change.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
-                items.Add(CreateUnclassifiedItem(change, readOldFile, readNewFile));
+                items.Add(CreateWholeFileItem(change, readOldFile, readNewFile, DiffItemKind.Unclassified));
                 continue;
             }
 
@@ -96,12 +135,14 @@ public sealed class GitStructuralDiffBuilder(
             .ToArray();
     }
 
-    // Files Differ cannot analyze still get a whole-file before/after view under
-    // the Other category. Binary and very large files are shown without content.
-    private static DiffItem CreateUnclassifiedItem(
+    // A whole-file before/after view: the Other category in the structural view for
+    // files Differ cannot analyze, and every change in the file view. Binary and very
+    // large files are shown without content.
+    private static DiffItem CreateWholeFileItem(
         GitFileChange change,
         Func<string, string> readOldFile,
-        Func<string, string> readNewFile)
+        Func<string, string> readNewFile,
+        DiffItemKind kind)
     {
         var oldSource = change.Status is GitFileStatus.Modified or GitFileStatus.Renamed or GitFileStatus.Deleted
             ? TryReadText(() => readOldFile(change.OldPath ?? change.Path))
@@ -110,7 +151,7 @@ public sealed class GitStructuralDiffBuilder(
             ? TryReadText(() => readNewFile(change.Path))
             : null;
 
-        return CreateFileItem(change, DiffItemKind.Unclassified, oldSource, newSource);
+        return CreateFileItem(change, kind, oldSource, newSource);
     }
 
     private static string? TryReadText(Func<string> read)
@@ -133,7 +174,10 @@ public sealed class GitStructuralDiffBuilder(
         string? newSource = null)
     {
         return new DiffItem(
-            $"file:{kind}:{change.Path}",
+            // The path alone, so a file keeps its reviewed flag and comments when it
+            // is seen from the file view and the structural view, and when its status
+            // changes between runs (added, then modified).
+            $"file:{change.Path}",
             kind,
             CodeSymbolKind.File,
             change.Path,

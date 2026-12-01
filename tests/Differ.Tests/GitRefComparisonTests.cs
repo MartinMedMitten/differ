@@ -190,11 +190,165 @@ public sealed class GitRefComparisonTests : IDisposable
             item.Kind is DiffItemKind.Added or DiffItemKind.Removed or DiffItemKind.Changed);
     }
 
-    private IReadOnlyList<DiffItem> BuildDiff(string targetArgument)
+    [Fact]
+    public void Working_tree_review_state_is_scoped_to_the_checked_out_branch()
     {
-        var comparison = new ComparisonResolver(_git).Resolve(DiffTargetParser.Parse(targetArgument));
+        WriteFile("Calculator.cs", OldCalculator);
+        CommitAll("v1");
+        var onMain = Resolve(null);
+
+        _git.Run("checkout", "-q", "-b", "feature/rewrite");
+        var onFeature = Resolve(null);
+
+        Assert.Equal("state-main", onMain.StateSlug);
+        Assert.Equal("state-feature-rewrite", onFeature.StateSlug);
+        Assert.Contains("main", onMain.Label);
+        Assert.Contains("feature/rewrite", onFeature.Label);
+    }
+
+    [Fact]
+    public void Detached_head_working_tree_gets_its_own_review_state()
+    {
+        WriteFile("Calculator.cs", OldCalculator);
+        CommitAll("v1");
+        var head = _git.Run("rev-parse", "HEAD").Trim();
+        _git.Run("checkout", "-q", "--detach", head);
+
+        var comparison = Resolve(null);
+
+        Assert.Equal($"state-detached-at-{head[..7]}", comparison.StateSlug);
+    }
+
+    [Fact]
+    public void Untracked_files_show_their_added_symbols_in_the_working_tree()
+    {
+        WriteFile("Calculator.cs", OldCalculator);
+        CommitAll("v1");
+        WriteFile("Extra.cs", "namespace Demo;\n\npublic sealed class Extra\n{\n    public int Answer() => 42;\n}\n");
+
+        var items = BuildDiff(null);
+
+        var added = Assert.Single(items, item => item.Id == "Demo.Extra.Answer()");
+        Assert.Equal(DiffItemKind.Added, added.Kind);
+        Assert.Contains("42", added.NewSource);
+    }
+
+    [Fact]
+    public void Untracked_files_that_git_ignores_stay_out_of_the_working_tree_diff()
+    {
+        WriteFile("Calculator.cs", OldCalculator);
+        WriteFile(".gitignore", "Generated.cs\n");
+        CommitAll("v1");
+        WriteFile("Generated.cs", "namespace Demo;\n\npublic sealed class Generated\n{\n}\n");
+        Directory.CreateDirectory(Path.Combine(_repoPath, ".differreview"));
+        WriteFile(Path.Combine(".differreview", "state-main.json"), "{}\n");
+
+        var items = BuildDiff(null);
+
+        Assert.DoesNotContain(items, item => item.DisplayName.Contains("Generated"));
+        Assert.DoesNotContain(items, item => item.DisplayName.Contains(".differreview"));
+    }
+
+    [Fact]
+    public void Crlf_in_the_working_tree_is_not_reported_as_a_change()
+    {
+        const string documented = """
+            namespace Demo;
+
+            public sealed class Documented
+            {
+                /// <summary>
+                /// Gammal event frÃ¥n log4net.
+                /// </summary>
+                public int Value() => 1;
+            }
+            """;
+
+        WriteFile("Documented.cs", documented);
+        CommitAll("v1");
+        WriteFile("Documented.cs", documented.Replace("\n", "\r\n"));
+
+        var items = BuildDiff(null);
+
+        Assert.DoesNotContain(items, item => item.Kind == DiffItemKind.Changed);
+    }
+
+
+    [Fact]
+    public void The_file_view_gives_one_whole_file_item_per_change_without_parsing()
+    {
+        WriteFile("Calculator.cs", OldCalculator);
+        CommitAll("v1");
+        _git.Run("checkout", "-q", "-b", "feature");
+        WriteFile("Calculator.cs", NewCalculator);
+        WriteFile("notes.txt", "added\n");
+        CommitAll("v2");
+        _git.Run("checkout", "-q", "main");
+
+        var items = BuildFileDiff("main..feature");
+
+        Assert.Equal(2, items.Count);
+
+        var calculator = items.Single(item => item.DisplayName == "Calculator.cs");
+        Assert.Equal(DiffItemKind.Changed, calculator.Kind);
+        Assert.Equal(CodeSymbolKind.File, calculator.SymbolKind);
+        Assert.Contains("return 2;", calculator.OldSource);
+        Assert.Contains("return 20;", calculator.NewSource);
+
+        var notes = items.Single(item => item.DisplayName == "notes.txt");
+        Assert.Equal(DiffItemKind.NewFile, notes.Kind);
+        Assert.Null(notes.OldSource);
+        Assert.Contains("added", notes.NewSource);
+    }
+
+    [Fact]
+    public void A_file_keeps_one_id_in_both_views()
+    {
+        WriteFile("notes.txt", "first\n");
+        CommitAll("v1");
+        _git.Run("checkout", "-q", "-b", "feature");
+        WriteFile("notes.txt", "second\n");
+        CommitAll("v2");
+        _git.Run("checkout", "-q", "main");
+
+        var structural = Assert.Single(BuildDiff("main..feature"));
+        var file = Assert.Single(BuildFileDiff("main..feature"));
+
+        Assert.Equal("file:notes.txt", structural.Id);
+        Assert.Equal(structural.Id, file.Id);
+    }
+
+    [Fact]
+    public void The_file_view_shows_a_deleted_file_with_its_old_content()
+    {
+        WriteFile("Calculator.cs", OldCalculator);
+        CommitAll("v1");
+        _git.Run("checkout", "-q", "-b", "feature");
+        File.Delete(Path.Combine(_repoPath, "Calculator.cs"));
+        CommitAll("v2");
+        _git.Run("checkout", "-q", "main");
+
+        var item = Assert.Single(BuildFileDiff("main..feature"));
+
+        Assert.Equal(DiffItemKind.DeletedFile, item.Kind);
+        Assert.Contains("return 2;", item.OldSource);
+        Assert.Null(item.NewSource);
+    }
+    private Comparison Resolve(string? targetArgument) =>
+        new ComparisonResolver(_git).Resolve(DiffTargetParser.Parse(targetArgument));
+
+    private IReadOnlyList<DiffItem> BuildDiff(string? targetArgument)
+    {
+        var comparison = Resolve(targetArgument);
         var builder = new GitStructuralDiffBuilder(_git, new CSharpStructureAnalyzer(), new StructuralDiffEngine());
         return builder.Build(comparison);
+    }
+
+    private IReadOnlyList<DiffItem> BuildFileDiff(string? targetArgument)
+    {
+        var comparison = Resolve(targetArgument);
+        var builder = new GitStructuralDiffBuilder(_git, new CSharpStructureAnalyzer(), new StructuralDiffEngine());
+        return builder.BuildFileItems(comparison);
     }
 
     private void WriteFile(string relativePath, string content)
